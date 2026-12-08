@@ -2508,7 +2508,8 @@ def cmd_sync_blocked() -> int:
 
     Conversely, for every ``blocked`` TASK whose dependencies are now
     satisfied AND that has NO ``[BLOCKED_PENDING_PROPOSAL]`` marker
-    pointing at a still-open proposal:
+    pointing at a still-open proposal AND NO unresolved
+    ``[OPERATOR_INPUT_REQUIRED]`` audit row:
 
     - ``blocked`` -> ``in-queue`` with a ``[UNBLOCKED] deps satisfied``
       audit entry.
@@ -2555,6 +2556,10 @@ def cmd_sync_blocked() -> int:
                 # still non-terminal. Stale markers pointing at finished
                 # tasks no longer represent active cascade work and must
                 # not pin this task in the blocked panel forever.
+                continue
+            if _has_unresolved_operator_input_tag(wu_file):
+                # Issue #364 (sibling of #350): do not re-queue a unit awaiting
+                # operator input; an [UNBLOCKED] row clears the tag.
                 continue
             manager.force_status(wu_file, BACKLOG_INDEX, unit.id, STATUS_IN_QUEUE)
             # Issue #153: ``[UNBLOCKED] deps satisfied`` is the canonical

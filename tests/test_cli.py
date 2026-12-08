@@ -13710,6 +13710,78 @@ class TestCmdSyncBlocked:
         assert envelope["flipped_to_in_queue"] == []
         assert "## Status: blocked" in t2_path.read_text()
 
+    def test_escalated_operator_input_unit_stays_blocked_across_sweeps(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Issue #364: a unit escalated with [OPERATOR_INPUT_REQUIRED] stays blocked across repeated sweeps."""
+        index_path = self._build_backlog(
+            tmp_path,
+            rows=[
+                ("E0-F1-S1-T1", "Task", "done", "None", "E0-F1-S1-T1"),
+                ("E0-F1-S1-T2", "Task", "blocked", "E0-F1-S1-T1", "E0-F1-S1-T2"),
+            ],
+        )
+        t2_path = tmp_path / "backlog" / "E0-F1-S1-T2.md"
+        t2_path.write_text(
+            t2_path.read_text()
+            + "\n## Comments\n\n"
+            + "[2026-08-31 22:58 UTC] [agent/orchestrator] [BLOCKED] "
+            + "[OPERATOR_INPUT_REQUIRED] decision reserved for the operator\n"
+        )
+        with (
+            patch("devbench.cli.BACKLOG_ROOT", tmp_path / "backlog"),
+            patch("devbench.cli.BACKLOG_INDEX", index_path),
+            patch("devbench.cli.WORKSPACE_ROOT", tmp_path),
+        ):
+            for _ in range(3):
+                rc = cli.cmd_sync_blocked()
+                assert rc == 0
+                envelope = json.loads(capsys.readouterr().out.strip())
+                assert envelope["flipped_to_in_queue"] == []
+                assert envelope["flipped_to_blocked"] == []
+        t2_text = t2_path.read_text()
+        assert "## Status: blocked" in t2_text
+        assert "[UNBLOCKED]" not in t2_text
+
+    def test_normal_blocked_unit_with_cleared_deps_is_still_requeued(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Issue #364: a normal blocked unit with cleared deps is still re-queued."""
+        index_path = self._build_backlog(
+            tmp_path,
+            rows=[
+                ("E0-F1-S1-T1", "Task", "done", "None", "E0-F1-S1-T1"),
+                ("E0-F1-S1-T2", "Task", "blocked", "E0-F1-S1-T1", "E0-F1-S1-T2"),
+                ("E0-F1-S1-T3", "Task", "blocked", "E0-F1-S1-T1", "E0-F1-S1-T3"),
+            ],
+        )
+        t2_path = tmp_path / "backlog" / "E0-F1-S1-T2.md"
+        t2_path.write_text(
+            t2_path.read_text()
+            + "\n## Comments\n\n"
+            + "[2026-08-31 22:58 UTC] [agent/orchestrator] [BLOCKED] "
+            + "[OPERATOR_INPUT_REQUIRED] decision reserved for the operator\n"
+        )
+        t3_path = tmp_path / "backlog" / "E0-F1-S1-T3.md"
+        with (
+            patch("devbench.cli.BACKLOG_ROOT", tmp_path / "backlog"),
+            patch("devbench.cli.BACKLOG_INDEX", index_path),
+            patch("devbench.cli.WORKSPACE_ROOT", tmp_path),
+        ):
+            rc = cli.cmd_sync_blocked()
+        assert rc == 0
+        envelope = json.loads(capsys.readouterr().out.strip())
+        assert envelope["flipped_to_blocked"] == []
+        assert envelope["flipped_to_in_queue"] == ["E0-F1-S1-T3"]
+        assert "## Status: blocked" in t2_path.read_text()
+        t3_text = t3_path.read_text()
+        assert "## Status: in-queue" in t3_text
+        assert "[UNBLOCKED]" in t3_text
+
     def test_story_level_dep_recursion(
         self,
         tmp_path: Path,

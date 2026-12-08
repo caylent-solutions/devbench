@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from dataclasses import field as dataclass_field
@@ -594,19 +595,54 @@ def read_review_failure_files(workspace_root: Path, task_id: str) -> list[Path]:
     return paths
 
 
+_CATEGORY_TOKENS = "SCOPE|APPROACH_AUTH|JUSTIFICATION_COHERENCE|PRE_FILTER"
+
+# Leading canonical category marker: e.g. "APPROACH_AUTH: ...",
+# "[APPROACH_AUTH] ...", "SCOPE - ...", or a bare token "SCOPE".
+_LEADING_CATEGORY_RE = re.compile(
+    rf"^\s*(?:\[(?P<bracketed>{_CATEGORY_TOKENS})\]|"
+    rf"(?P<prefixed>{_CATEGORY_TOKENS})(?:\s*[:\-\u2013\u2014]|$))",
+    re.IGNORECASE,
+)
+
+# Inline delimited category marker: e.g. "SCOPE passed; APPROACH_AUTH: ..."
+# or "Rejected (APPROACH_AUTH): ...". Matches the earliest marker in the
+# string rather than scanning categories in a fixed priority order.
+_DELIMITED_CATEGORY_RE = re.compile(
+    rf"(?:^|[\s(\[])(?P<token>{_CATEGORY_TOKENS})[\]\)]?\s*:",
+    re.IGNORECASE,
+)
+
+# Leading standalone uppercase token followed by whitespace (e.g. "SCOPE one").
+# Case-sensitive so ordinary prose like "Scope of this change is fine" does
+# not falsely trigger SCOPE.
+_LEADING_UPPER_TOKEN_RE = re.compile(
+    rf"^\s*(?P<token>{_CATEGORY_TOKENS})(?=\s)",
+)
+
+
 def _categorise_rejection_reason(rejection_reason: str) -> str:
     """Classify a rejection reason string into one of ``AMENDER_REJECTION_CATEGORIES``.
 
-    Heuristic substring matching: the manifest-amender prompt instructs
-    the LLM judge to surface canonical category tokens (``SCOPE`` /
-    ``APPROACH_AUTH`` / ``JUSTIFICATION_COHERENCE`` / ``PRE_FILTER``)
-    inline in the rejection reason. Unmatched reasons fall back to
-    ``OTHER`` so consumers always see a known token.
+    Matches the canonical category token (``SCOPE`` / ``APPROACH_AUTH`` /
+    ``JUSTIFICATION_COHERENCE`` / ``PRE_FILTER``) where the manifest-amender
+    prompt emits it -- leading the reason or as a colon-delimited marker --
+    rather than by bare substring anywhere in free text. Unmatched reasons
+    fall back to ``OTHER`` so consumers always see a known token.
     """
-    haystack = rejection_reason.upper()
-    for category in ("SCOPE", "APPROACH_AUTH", "JUSTIFICATION_COHERENCE", "PRE_FILTER"):
-        if category in haystack:
-            return category
+    match = _LEADING_CATEGORY_RE.match(rejection_reason)
+    if match:
+        token = match.group("bracketed") or match.group("prefixed")
+        return token.upper()
+
+    match = _DELIMITED_CATEGORY_RE.search(rejection_reason)
+    if match:
+        return match.group("token").upper()
+
+    match = _LEADING_UPPER_TOKEN_RE.match(rejection_reason)
+    if match:
+        return match.group("token")
+
     return "OTHER"
 
 

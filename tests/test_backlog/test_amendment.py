@@ -900,6 +900,105 @@ class TestAmenderRejectionPersistsFeedbackJson:
         assert legacy_file in paths
 
 
+class TestCategoriseRejectionReason:
+    """Issue #362: ``_categorise_rejection_reason`` must classify by explicit
+    category marker rather than bare substring scanning in fixed order."""
+
+    def test_approach_auth_mentioning_scope_routes_to_approach_auth(self) -> None:
+        from devbench.backlog.amendment import _categorise_rejection_reason
+
+        assert (
+            _categorise_rejection_reason(
+                "APPROACH_AUTH: SCOPE, PRE_CONFLICT and STANDARDS all passed, "
+                "but acceptance criteria and Manifest must change together"
+            )
+            == "APPROACH_AUTH"
+        )
+        assert (
+            _categorise_rejection_reason(
+                "SCOPE, PRE_CONFLICT and STANDARDS all passed. "
+                "APPROACH_AUTH: acceptance criteria and Manifest must change together"
+            )
+            == "APPROACH_AUTH"
+        )
+        assert (
+            _categorise_rejection_reason(
+                "[APPROACH_AUTH] scope is fine, but task Approach forbids production-code edits"
+            )
+            == "APPROACH_AUTH"
+        )
+
+    def test_genuine_scope_reasons_route_to_scope(self) -> None:
+        from devbench.backlog.amendment import _categorise_rejection_reason
+
+        assert _categorise_rejection_reason("SCOPE: amendment is out of scope for this task") == "SCOPE"
+        assert _categorise_rejection_reason("SCOPE - touches unrelated module") == "SCOPE"
+        assert _categorise_rejection_reason("[SCOPE] unrelated file") == "SCOPE"
+        assert _categorise_rejection_reason("SCOPE") == "SCOPE"
+        assert _categorise_rejection_reason("SCOPE one") == "SCOPE"
+        assert (
+            _categorise_rejection_reason("SCOPE: APPROACH_AUTH passed, but the file is outside the linked AC")
+            == "SCOPE"
+        )
+
+    @pytest.mark.parametrize(
+        ("reason", "expected"),
+        [
+            (
+                "JUSTIFICATION_COHERENCE: SCOPE passed, but justification does not match diff",
+                "JUSTIFICATION_COHERENCE",
+            ),
+            (
+                "PRE_FILTER: duplicate row already in scope",
+                "PRE_FILTER",
+            ),
+            (
+                "approach_auth: scope was fine",
+                "APPROACH_AUTH",
+            ),
+            (
+                "Rejected (JUSTIFICATION_COHERENCE): scope is fine",
+                "JUSTIFICATION_COHERENCE",
+            ),
+        ],
+    )
+    def test_all_canonical_categories_route_accurately(self, reason: str, expected: str) -> None:
+        from devbench.backlog.amendment import _categorise_rejection_reason
+
+        assert _categorise_rejection_reason(reason) == expected
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "Scope of this change is fine, rejected for unrelated reasons",
+            "the amendment looks fine but we cannot accept it right now",
+            "rejected because the scope was already covered elsewhere",
+            "",
+        ],
+    )
+    def test_free_text_mentioning_category_words_falls_back_to_other(self, reason: str) -> None:
+        from devbench.backlog.amendment import _categorise_rejection_reason
+
+        assert _categorise_rejection_reason(reason) == "OTHER"
+
+    def test_reject_amendment_persists_approach_auth_when_reason_clears_scope(self, tmp_workspace: Path) -> None:
+        from devbench.backlog.amendment import REVIEW_FAILURES_DIR_NAME
+
+        task_id = "EX-F1-S1-T1"
+        write_request(tmp_workspace, _sample_request(task_id))
+        reject_amendment(
+            tmp_workspace,
+            tmp_workspace / "BACKLOG.md",
+            task_id,
+            "APPROACH_AUTH: SCOPE, PRE_CONFLICT and STANDARDS all passed, "
+            "but acceptance criteria and Manifest must change together",
+        )
+        archive_dir = tmp_workspace / REVIEW_FAILURES_DIR_NAME
+        payload = json.loads(next(archive_dir.glob(f"{task_id}-manifest_amender-*.json")).read_text())
+        assert payload["reason_category"] == "APPROACH_AUTH"
+        assert payload["categories"][0]["code"] == "APPROACH_AUTH"
+
+
 # ---------------------------------------------------------------------------
 # Per-backlog allowed_reasons enforcement
 # ---------------------------------------------------------------------------

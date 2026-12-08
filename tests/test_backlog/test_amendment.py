@@ -1024,6 +1024,54 @@ class TestCategoriseRejectionReason:
                 "SCOPE ok; rejected for unrelated reasons",
                 "OTHER",
             ),
+            (
+                "APPROACH_AUTH: passes tests but Approach forbids prod edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "APPROACH_AUTH: OK to edit tests only; this edits prod code",
+                "APPROACH_AUTH",
+            ),
+            (
+                "APPROACH_AUTH: fine-grained edits forbidden by Approach",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: Fine to touch tests, but this touches unrelated src",
+                "SCOPE",
+            ),
+            (
+                "No SCOPE violation; APPROACH_AUTH: forbids production edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "No SCOPE violation; rejected for unrelated reasons",
+                "OTHER",
+            ),
+            (
+                "SCOPE=PASS APPROACH_AUTH=FAIL",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE (pass), APPROACH_AUTH (fail)",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: satisfied. APPROACH_AUTH: forbids",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: N/A. APPROACH_AUTH: forbids",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: no violation. APPROACH_AUTH: forbids",
+                "APPROACH_AUTH",
+            ),
+            (
+                "Note on scope: fine. APPROACH_AUTH: forbids prod edits",
+                "APPROACH_AUTH",
+            ),
         ],
     )
     def test_review_edge_cases_and_failing_criterion_precedence(self, reason: str, expected: str) -> None:

@@ -598,13 +598,19 @@ def read_review_failure_files(workspace_root: Path, task_id: str) -> list[Path]:
 _CATEGORY_TOKENS = "SCOPE|APPROACH_AUTH|JUSTIFICATION_COHERENCE|PRE_FILTER"
 
 # Status words immediately following a canonical token (optionally after a
-# closing bracket/paren and/or delimiter such as ":" or "-").
+# closing bracket/paren and/or delimiter such as ":", "=", "-", or "(").
+_STATUS_SEP = r"(?:[\]\)]?\s*(?:[:=\-\u2013\u2014]\s*\(?|\(\s*|\s+))?"
 _PASS_STATUS_RE = re.compile(
-    r"^(?:[\]\)]?\s*(?:[:\-\u2013\u2014]\s*|\s+))?(?:pass(?:ed|es)?|ok|fine)\b",
+    rf"^{_STATUS_SEP}(?:pass(?:ed|es)?|ok|fine|satisfied|met|n/a|no\s+violation)"
+    r"(?=\s*(?:[,;.)\]]|$|\s+(?:and|but)\b))",
     re.IGNORECASE,
 )
 _FAIL_STATUS_RE = re.compile(
-    r"^(?:[\]\)]?\s*(?:[:\-\u2013\u2014]\s*|\s+))?(?:fail(?:ed|s|ure)?|violation)\b",
+    rf"^{_STATUS_SEP}(?:fail(?:ed|s|ure)?|violation)\b",
+    re.IGNORECASE,
+)
+_NEGATION_PREFIX_RE = re.compile(
+    r"\b(?:no|not|without)(?:\s+(?:a|an))?\s+$",
     re.IGNORECASE,
 )
 
@@ -642,19 +648,24 @@ def _categorise_rejection_reason(rejection_reason: str) -> str:
     than by bare substring scanning in fixed category order:
 
     1. Prefer an uppercase canonical token explicitly followed by a failure
-       status (``FAIL`` / ``fails`` / ``failed`` / ``failure`` / ``violation``).
+       status (``FAIL`` / ``fails`` / ``failed`` / ``failure`` / ``violation``),
+       skipping negated occurrences preceded by ``no`` / ``not`` / ``without``.
     2. Leading canonical category marker (``TOKEN:``, ``TOKEN -``, ``[TOKEN]``,
-       or bare ``TOKEN``), skipping tokens followed by ``PASS`` / ``ok`` / ``fine``.
+       or bare ``TOKEN``), skipping tokens followed by a pass status
+       (``PASS`` / ``ok`` / ``fine`` / ``satisfied`` / ``met`` / ``n/a`` /
+       ``no violation``).
     3. Inline colon-delimited uppercase canonical token (``TOKEN:`` / ``(TOKEN):``),
        skipping cleared tokens.
     4. Leading standalone uppercase canonical token followed by whitespace,
        skipping cleared tokens.
     5. Last-resort case-sensitive whole-word uppercase token match, skipping
-       tokens followed by ``PASS`` / ``ok`` / ``fine``.
+       cleared tokens and negated failures.
     6. Fallback to ``OTHER`` when no failing canonical token is present.
     """
     for match in _WORD_CATEGORY_RE.finditer(rejection_reason):
-        if _FAIL_STATUS_RE.match(rejection_reason[match.end() :]):
+        if _FAIL_STATUS_RE.match(rejection_reason[match.end() :]) and not _NEGATION_PREFIX_RE.search(
+            rejection_reason[: match.start()]
+        ):
             return match.group("token")
 
     leading = _LEADING_CATEGORY_RE.match(rejection_reason)
@@ -674,8 +685,13 @@ def _categorise_rejection_reason(rejection_reason: str) -> str:
         return leading_upper.group("token")
 
     for match in _WORD_CATEGORY_RE.finditer(rejection_reason):
-        if not _PASS_STATUS_RE.match(rejection_reason[match.end() :]):
-            return match.group("token")
+        if _PASS_STATUS_RE.match(rejection_reason[match.end() :]):
+            continue
+        if _FAIL_STATUS_RE.match(rejection_reason[match.end() :]) and _NEGATION_PREFIX_RE.search(
+            rejection_reason[: match.start()]
+        ):
+            continue
+        return match.group("token")
 
     return "OTHER"
 

@@ -15,11 +15,13 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `STANDARDS` all passed was recorded under `SCOPE` and sent the executor to
   narrow its Manifest instead of addressing the Approach/AC contract mismatch.
   `_categorise_rejection_reason` now classifies by the failing canonical token:
-  preferring an uppercase token followed by `FAIL` / `fails` / `violation`,
-  then checking leading markers, case-sensitive inline `TOKEN:` markers,
-  leading uppercase tokens, and a last-resort whole-word uppercase token scan
-  while skipping any token followed by `PASS` / `ok` / `fine` before falling
-  back to `OTHER`. The `manifest-amender` prompt and
+  preferring an uppercase token followed by `FAIL` / `fails` / `failed` /
+  `failure` / `violation` (ignoring negated matches preceded by `no` / `not` /
+  `without`), then checking leading markers, case-sensitive inline `TOKEN:`
+  markers, leading uppercase tokens, and a last-resort whole-word uppercase
+  token scan while skipping any token followed by a pass status (`PASS` / `ok`
+  / `fine` / `satisfied` / `met` / `n/a` / `no violation`) or negated failure
+  before falling back to `OTHER`. The `manifest-amender` prompt and
   `docs/manifest-amendments.md` are updated to match.
 
 ## [0.6.0] -- 2026-08-20

@@ -7718,8 +7718,9 @@ def _should_auto_restart_after_no_actionable() -> tuple[bool, list[str]]:
 # Drain-enforcement sentinel (spec section 4.3.3, AC-188-4/5/8)
 # ---------------------------------------------------------------------------
 
-#: Audit-log prefix written to the orchestrator log when cmd_start intercepts
-#: a cmd_claim attempt while a drain signal is pending.  Format:
+#: Audit-log prefix written to the orchestrator log when cmd_start enforces
+#: a pending drain signal (either on a cmd_claim attempt or when the SDK
+#: generator exhausts with ``StopAsyncIteration``, issue #348).  Format:
 #: ``[ORCHESTRATOR_DRAIN_ENFORCED] reason=<text-or-none>``.
 _ORCHESTRATOR_DRAIN_ENFORCED_AUDIT_PREFIX: str = "[ORCHESTRATOR_DRAIN_ENFORCED] reason="
 
@@ -9727,12 +9728,16 @@ def cmd_start(*argv: str) -> int:
     ``make start`` loop interprets that code as "auto-restart" up to its
     ``DEVBENCH_MAX_AUTO_RESTARTS`` cap. Any other exit returns 0.
 
-    **Drain enforcement (spec section 4.3.3, AC-188-4/5/8):** Between SDK
-    messages, the inner ``_run`` coroutine calls :func:`_check_quota_and_drain`
-    once per message, which checks whether a ``devbench claim`` Bash tool-use
-    is being requested.  When one is detected AND the drain signal file is
-    present, it raises :class:`_DrainRequested`. ``cmd_start`` catches this
-    sentinel, consumes the drain marker, logs a
+    **Drain enforcement (spec section 4.3.3, AC-188-4/5/8, issue #348):**
+    Between SDK messages, the inner ``_run`` coroutine calls
+    :func:`_check_quota_and_drain` once per message, which checks whether a
+    ``devbench claim`` Bash tool-use is being requested.  When one is detected
+    AND the drain signal file is present, it raises :class:`_DrainRequested`.
+    ``_run`` also checks :func:`read_drain_state` in its
+    ``except StopAsyncIteration`` arm before premature-turn-end recovery,
+    raising :class:`_DrainRequested` if a drain is pending (for example, when
+    the orchestrate skill exits cleanly at step 9a).  ``cmd_start`` catches
+    this sentinel through a single handler, consumes the drain marker, logs a
     ``[ORCHESTRATOR_DRAIN_ENFORCED]`` audit entry, and returns 0.
 
     **Quota detection and in-process resume (spec AC-20, AC-21, AC-22,

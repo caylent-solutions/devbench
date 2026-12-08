@@ -7725,7 +7725,11 @@ _ORCHESTRATOR_DRAIN_ENFORCED_AUDIT_PREFIX: str = "[ORCHESTRATOR_DRAIN_ENFORCED] 
 
 
 class _DrainRequested(BaseException):
-    """Sentinel raised inside ``cmd_start._run`` when a drain is pending at claim time.
+    """Sentinel raised inside ``cmd_start._run`` when a drain is pending.
+
+    Raised at claim time (via :func:`_check_quota_and_drain`) or when the SDK
+    generator exhausts (``StopAsyncIteration``) while a drain signal is pending
+    (issue #348).
 
     Raised as a :class:`BaseException` subclass (not :class:`Exception`) so that
     ``asyncio.run`` propagates it through the event loop without it being caught
@@ -9994,7 +9998,8 @@ def cmd_start(*argv: str) -> int:
             _QuotaDetected: A quota / rate-limit signal is observed in an SDK
                 message.
             _DrainRequested: A drain signal is present when a ``cmd_claim``
-                tool-use is observed.
+                tool-use is observed, or when ``StopAsyncIteration`` is reached
+                while a drain is pending (issue #348).
             _OrchestrateInactivityTimeout: No SDK message arrived within
                 ``_ORCH_INACTIVITY_TIMEOUT`` seconds of the previous one.
             _OrchestrateTransportError: ``agen.__anext__()`` raised any other
@@ -10030,6 +10035,16 @@ def cmd_start(*argv: str) -> int:
                 try:
                     message = await asyncio.wait_for(agen.__anext__(), timeout=_ORCH_INACTIVITY_TIMEOUT)
                 except StopAsyncIteration:
+                    # Issue #348: a pending drain signal takes precedence over
+                    # premature-turn-end recovery. When the orchestrate skill
+                    # exits cleanly at step 9a after seeing a pending drain, the
+                    # SDK generator yields StopAsyncIteration with no terminal
+                    # sentinel. Route through _DrainRequested so the run stops
+                    # via the single enforcement path (consume, audit
+                    # [ORCHESTRATOR_DRAIN_ENFORCED], rc=0) without spending any
+                    # premature-turn-end restart budget.
+                    if (drain_state := read_drain_state(WORKSPACE_ROOT)) is not None:
+                        raise _DrainRequested(drain_state.reason) from None
                     # The generator is exhausted WITHOUT the loop having already
                     # returned on a terminal sentinel: a genuine end-of-run
                     # returns from _log_terminal_exit_if_applicable the moment

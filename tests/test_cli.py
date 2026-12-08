@@ -22298,6 +22298,57 @@ class TestCmdStartDrainEnforcement:
         assert "[ORCHESTRATOR_PREMATURE_TURN_END_RESTART]" in log_text
         assert "[ORCHESTRATOR_DRAIN_ENFORCED]" not in log_text
 
+    @pytest.mark.unit
+    def test_stop_async_iteration_with_pending_drain_and_no_actionable_work_enforces_drain(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Issue #348: StopAsyncIteration with pending drain and no actionable work left still enforces drain.
+
+        Even when no actionable work remains, a pending drain signal must end
+        via the _DrainRequested enforcement path (consuming the signal, logging
+        [ORCHESTRATOR_DRAIN_ENFORCED], returning rc=0) rather than falling
+        through to the plain break.
+        """
+        import logging
+        import sys
+        import types
+
+        signal_path = tmp_path / SESSION_SESSIONS_BASE_DIR / SESSION_DEFAULT_NAME / "drain.signal"
+        signal_path.parent.mkdir(parents=True)
+        signal_path.write_text(
+            '{"requested_at": "2026-08-19T15:22:51+00:00", "requested_by": "vscode", "reason": "final unit drain"}',
+            encoding="utf-8",
+        )
+
+        session_calls = {"n": 0}
+
+        async def mock_query(**kwargs: object) -> object:
+            session_calls["n"] += 1
+            yield types.SimpleNamespace(result="Orchestration stopped cleanly at the drain checkpoint.")
+
+        mock_sdk: Any = types.ModuleType("claude_agent_sdk")
+        mock_sdk.ClaudeAgentOptions = MagicMock()
+        mock_sdk.query = mock_query
+
+        with (
+            patch.dict(sys.modules, {"claude_agent_sdk": mock_sdk}),
+            patch("devbench.cli.WORKSPACE_ROOT", tmp_path),
+            patch("devbench.cli._has_actionable_work_remaining", return_value=False),
+            patch(
+                "devbench.cli._should_auto_restart_after_no_actionable",
+                return_value=(False, []),
+            ),
+            caplog.at_level(logging.INFO, logger="devbench.cli"),
+        ):
+            rc = cli.cmd_start()
+
+        log_text = " ".join(rec.getMessage() for rec in caplog.records)
+        assert rc == 0
+        assert not signal_path.exists(), "drain signal must be consumed when enforced on StopAsyncIteration"
+        assert "[ORCHESTRATOR_DRAIN_ENFORCED] reason=final unit drain" in log_text
+        assert session_calls["n"] == 1
+        assert "[ORCHESTRATOR_PREMATURE_TURN_END]" not in log_text
+
 
 class TestCmdStartWritesRestartMarker:
     """Issue #215: ``cmd_start`` writes ``<workspace>/.devbench/last-restart``

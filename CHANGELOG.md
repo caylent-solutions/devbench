@@ -3,6 +3,25 @@
 All notable changes to devbench are documented in this file. Format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- **A pending drain was detected and audited by the orchestrate skill, then
+  immediately undone by premature-turn-end recovery** (#348). When the
+  orchestrate skill exited cleanly at step 9a after seeing a pending drain, the
+  SDK generator terminated with `StopAsyncIteration` and no terminal sentinel
+  (`ALL_DONE` / `NO_ACTIONABLE`). `cmd_start._run` treated that exit as a
+  premature turn end whenever actionable work remained, spending
+  `DEVBENCH_MAX_PREMATURE_TURN_END_RESTARTS` budget and starting a fresh SDK
+  session that claimed the next work unit. `cmd_start._run` now checks
+  `read_drain_state(WORKSPACE_ROOT)` in the `StopAsyncIteration` arm before
+  checking `_has_actionable_work_remaining()` and raises `_DrainRequested` when
+  a drain is pending, routing through `_drive_orchestrate_with_quota_resume`'s
+  single enforcement path: consuming the drain signal, logging
+  `[ORCHESTRATOR_DRAIN_ENFORCED]`, returning `rc=0`, and leaving the
+  premature-turn-end restart counter unused.
+
 ## [0.6.0] -- 2026-08-20
 
 ### Added

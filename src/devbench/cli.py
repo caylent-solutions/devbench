@@ -2521,7 +2521,9 @@ def cmd_sync_blocked() -> int:
     operator triage when a backlog has drifted out of sync after manual
     edits.
 
-    Returns 0 always; output is a JSON envelope listing every flip.
+    Returns 0 always; output is a JSON envelope listing every flip
+    (``flipped_to_blocked``, ``flipped_to_in_queue``) and every skipped
+    blocked task (``skipped: [{"unit_id": ..., "reason": ...}]``).
     """
     parser = BacklogParser(backlog_root=BACKLOG_ROOT, backlog_index=BACKLOG_INDEX)
     units = parser.parse_index()

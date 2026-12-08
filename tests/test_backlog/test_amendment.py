@@ -1072,12 +1072,50 @@ class TestCategoriseRejectionReason:
                 "Note on scope: fine. APPROACH_AUTH: forbids prod edits",
                 "APPROACH_AUTH",
             ),
+            (
+                "SCOPE: okay. APPROACH_AUTH: forbids",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: no violations. APPROACH_AUTH: forbids",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: not a failure. APPROACH_AUTH: forbids",
+                "APPROACH_AUTH",
+            ),
         ],
     )
     def test_review_edge_cases_and_failing_criterion_precedence(self, reason: str, expected: str) -> None:
         from devbench.backlog.amendment import _categorise_rejection_reason
 
         assert _categorise_rejection_reason(reason) == expected
+
+    @pytest.mark.parametrize(
+        ("reason", "expected"),
+        [
+            ("SCOPE: touches unrelated module", "SCOPE"),
+            ("APPROACH_AUTH: forbids prod edits", "APPROACH_AUTH"),
+            ("JUSTIFICATION_COHERENCE: diff does not match linked AC", "JUSTIFICATION_COHERENCE"),
+            ("PRE_FILTER: duplicate manifest row", "PRE_FILTER"),
+        ],
+    )
+    def test_compliant_leading_token_prefix_routes_directly(self, reason: str, expected: str) -> None:
+        from devbench.backlog.amendment import _categorise_rejection_reason
+
+        assert _categorise_rejection_reason(reason) == expected
+
+    def test_long_negated_input_completes_linearly(self) -> None:
+        import time
+
+        from devbench.backlog.amendment import _categorise_rejection_reason
+
+        reason = "no SCOPE fails " * 16_000 + "APPROACH_AUTH: forbids prod edits"
+        start = time.monotonic()
+        result = _categorise_rejection_reason(reason)
+        elapsed = time.monotonic() - start
+        assert result == "APPROACH_AUTH"
+        assert elapsed < 2.0
 
     def test_reject_amendment_persists_approach_auth_when_reason_clears_scope(self, tmp_workspace: Path) -> None:
         from devbench.backlog.amendment import REVIEW_FAILURES_DIR_NAME

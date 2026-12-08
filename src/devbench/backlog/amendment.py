@@ -599,20 +599,23 @@ _CATEGORY_TOKENS = "SCOPE|APPROACH_AUTH|JUSTIFICATION_COHERENCE|PRE_FILTER"
 
 # Status words immediately following a canonical token (optionally after a
 # closing bracket/paren and/or delimiter such as ":", "=", "-", or "(").
+# Anchored via ``.match(text, pos)`` (no leading ``^``) to avoid slicing the
+# remainder of the string on every candidate match.
 _STATUS_SEP = r"(?:[\]\)]?\s*(?:[:=\-\u2013\u2014]\s*\(?|\(\s*|\s+))?"
 _PASS_STATUS_RE = re.compile(
-    rf"^{_STATUS_SEP}(?:pass(?:ed|es)?|ok|fine|satisfied|met|n/a|no\s+violation)"
+    rf"{_STATUS_SEP}(?:pass(?:ed|es)?|okay|ok|fine|satisfied|met|n/a|no\s+violations?|not\s+a\s+failure)"
     r"(?=\s*(?:[,;.)\]]|$|\s+(?:and|but)\b))",
     re.IGNORECASE,
 )
 _FAIL_STATUS_RE = re.compile(
-    rf"^{_STATUS_SEP}(?:fail(?:ed|s|ure)?|violation)\b",
+    rf"{_STATUS_SEP}(?:fail(?:ed|s|ure)?|violation)\b",
     re.IGNORECASE,
 )
 _NEGATION_PREFIX_RE = re.compile(
     r"\b(?:no|not|without)(?:\s+(?:a|an))?\s+$",
     re.IGNORECASE,
 )
+_NEGATION_WINDOW = 32
 
 # Whole-word uppercase canonical category token (case-sensitive).
 _WORD_CATEGORY_RE = re.compile(rf"\b(?P<token>{_CATEGORY_TOKENS})\b")
@@ -652,8 +655,8 @@ def _categorise_rejection_reason(rejection_reason: str) -> str:
        skipping negated occurrences preceded by ``no`` / ``not`` / ``without``.
     2. Leading canonical category marker (``TOKEN:``, ``TOKEN -``, ``[TOKEN]``,
        or bare ``TOKEN``), skipping tokens followed by a pass status
-       (``PASS`` / ``ok`` / ``fine`` / ``satisfied`` / ``met`` / ``n/a`` /
-       ``no violation``).
+       (``PASS`` / ``ok`` / ``okay`` / ``fine`` / ``satisfied`` / ``met`` /
+       ``n/a`` / ``no violation`` / ``no violations`` / ``not a failure``).
     3. Inline colon-delimited uppercase canonical token (``TOKEN:`` / ``(TOKEN):``),
        skipping cleared tokens.
     4. Leading standalone uppercase canonical token followed by whitespace,
@@ -663,8 +666,8 @@ def _categorise_rejection_reason(rejection_reason: str) -> str:
     6. Fallback to ``OTHER`` when no failing canonical token is present.
     """
     for match in _WORD_CATEGORY_RE.finditer(rejection_reason):
-        if _FAIL_STATUS_RE.match(rejection_reason[match.end() :]) and not _NEGATION_PREFIX_RE.search(
-            rejection_reason[: match.start()]
+        if _FAIL_STATUS_RE.match(rejection_reason, match.end()) and not _NEGATION_PREFIX_RE.search(
+            rejection_reason[max(0, match.start() - _NEGATION_WINDOW) : match.start()]
         ):
             return match.group("token")
 
@@ -673,22 +676,22 @@ def _categorise_rejection_reason(rejection_reason: str) -> str:
         bracketed = leading.group("bracketed")
         token = bracketed or leading.group("prefixed")
         token_end = leading.end("bracketed") if bracketed else leading.end("prefixed")
-        if not _PASS_STATUS_RE.match(rejection_reason[token_end:]):
+        if not _PASS_STATUS_RE.match(rejection_reason, token_end):
             return token.upper()
 
     for match in _DELIMITED_CATEGORY_RE.finditer(rejection_reason):
-        if not _PASS_STATUS_RE.match(rejection_reason[match.end("token") :]):
+        if not _PASS_STATUS_RE.match(rejection_reason, match.end("token")):
             return match.group("token")
 
     leading_upper = _LEADING_UPPER_TOKEN_RE.match(rejection_reason)
-    if leading_upper and not _PASS_STATUS_RE.match(rejection_reason[leading_upper.end("token") :]):
+    if leading_upper and not _PASS_STATUS_RE.match(rejection_reason, leading_upper.end("token")):
         return leading_upper.group("token")
 
     for match in _WORD_CATEGORY_RE.finditer(rejection_reason):
-        if _PASS_STATUS_RE.match(rejection_reason[match.end() :]):
+        if _PASS_STATUS_RE.match(rejection_reason, match.end()):
             continue
-        if _FAIL_STATUS_RE.match(rejection_reason[match.end() :]) and _NEGATION_PREFIX_RE.search(
-            rejection_reason[: match.start()]
+        if _FAIL_STATUS_RE.match(rejection_reason, match.end()) and _NEGATION_PREFIX_RE.search(
+            rejection_reason[max(0, match.start() - _NEGATION_WINDOW) : match.start()]
         ):
             continue
         return match.group("token")

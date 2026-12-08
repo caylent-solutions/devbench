@@ -3,6 +3,25 @@
 All notable changes to devbench are documented in this file. Format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- **`_categorise_rejection_reason` misrouted `APPROACH_AUTH` rejections to
+  `SCOPE` whenever the reason text mentioned the word "scope"** (#362). The
+  classifier scanned the uppercased reason string for canonical tokens in a
+  fixed order starting with `SCOPE` using bare substring checks, so an
+  `APPROACH_AUTH` rejection noting that `SCOPE`, `PRE_CONFLICT`, and
+  `STANDARDS` all passed was recorded under `SCOPE` and sent the executor to
+  narrow its Manifest instead of addressing the Approach/AC contract mismatch.
+  `_categorise_rejection_reason` now classifies by the failing canonical token:
+  preferring an uppercase token followed by `FAIL` / `fails` / `violation`,
+  then checking leading markers, case-sensitive inline `TOKEN:` markers,
+  leading uppercase tokens, and a last-resort whole-word uppercase token scan
+  while skipping any token followed by `PASS` / `ok` / `fine` before falling
+  back to `OTHER`. The `manifest-amender` prompt and
+  `docs/manifest-amendments.md` are updated to match.
+
 ## [0.6.0] -- 2026-08-20
 
 ### Added

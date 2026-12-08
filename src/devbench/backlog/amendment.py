@@ -597,6 +597,20 @@ def read_review_failure_files(workspace_root: Path, task_id: str) -> list[Path]:
 
 _CATEGORY_TOKENS = "SCOPE|APPROACH_AUTH|JUSTIFICATION_COHERENCE|PRE_FILTER"
 
+# Status words immediately following a canonical token (optionally after a
+# closing bracket/paren and/or delimiter such as ":" or "-").
+_PASS_STATUS_RE = re.compile(
+    r"^(?:[\]\)]?\s*(?:[:\-\u2013\u2014]\s*|\s+))?(?:pass(?:ed|es)?|ok|fine)\b",
+    re.IGNORECASE,
+)
+_FAIL_STATUS_RE = re.compile(
+    r"^(?:[\]\)]?\s*(?:[:\-\u2013\u2014]\s*|\s+))?(?:fail(?:ed|s|ure)?|violation)\b",
+    re.IGNORECASE,
+)
+
+# Whole-word uppercase canonical category token (case-sensitive).
+_WORD_CATEGORY_RE = re.compile(rf"\b(?P<token>{_CATEGORY_TOKENS})\b")
+
 # Leading canonical category marker: e.g. "APPROACH_AUTH: ...",
 # "[APPROACH_AUTH] ...", "SCOPE - ...", or a bare token "SCOPE".
 _LEADING_CATEGORY_RE = re.compile(
@@ -605,12 +619,11 @@ _LEADING_CATEGORY_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Inline delimited category marker: e.g. "SCOPE passed; APPROACH_AUTH: ..."
-# or "Rejected (APPROACH_AUTH): ...". Matches the earliest marker in the
-# string rather than scanning categories in a fixed priority order.
+# Inline delimited uppercase category marker: e.g. "SCOPE passed; APPROACH_AUTH: ..."
+# or "Rejected (APPROACH_AUTH): ...". Case-sensitive so lowercase prose such as
+# "Note: scope: fine. APPROACH_AUTH: forbids" does not falsely match SCOPE.
 _DELIMITED_CATEGORY_RE = re.compile(
     rf"(?:^|[\s(\[])(?P<token>{_CATEGORY_TOKENS})[\]\)]?\s*:",
-    re.IGNORECASE,
 )
 
 # Leading standalone uppercase token followed by whitespace (e.g. "SCOPE one").
@@ -624,24 +637,45 @@ _LEADING_UPPER_TOKEN_RE = re.compile(
 def _categorise_rejection_reason(rejection_reason: str) -> str:
     """Classify a rejection reason string into one of ``AMENDER_REJECTION_CATEGORIES``.
 
-    Matches the canonical category token (``SCOPE`` / ``APPROACH_AUTH`` /
-    ``JUSTIFICATION_COHERENCE`` / ``PRE_FILTER``) where the manifest-amender
-    prompt emits it -- leading the reason or as a colon-delimited marker --
-    rather than by bare substring anywhere in free text. Unmatched reasons
-    fall back to ``OTHER`` so consumers always see a known token.
+    Classifies by the failing canonical category token (``SCOPE`` /
+    ``APPROACH_AUTH`` / ``JUSTIFICATION_COHERENCE`` / ``PRE_FILTER``) rather
+    than by bare substring scanning in fixed category order:
+
+    1. Prefer an uppercase canonical token explicitly followed by a failure
+       status (``FAIL`` / ``fails`` / ``failed`` / ``failure`` / ``violation``).
+    2. Leading canonical category marker (``TOKEN:``, ``TOKEN -``, ``[TOKEN]``,
+       or bare ``TOKEN``), skipping tokens followed by ``PASS`` / ``ok`` / ``fine``.
+    3. Inline colon-delimited uppercase canonical token (``TOKEN:`` / ``(TOKEN):``),
+       skipping cleared tokens.
+    4. Leading standalone uppercase canonical token followed by whitespace,
+       skipping cleared tokens.
+    5. Last-resort case-sensitive whole-word uppercase token match, skipping
+       tokens followed by ``PASS`` / ``ok`` / ``fine``.
+    6. Fallback to ``OTHER`` when no failing canonical token is present.
     """
-    match = _LEADING_CATEGORY_RE.match(rejection_reason)
-    if match:
-        token = match.group("bracketed") or match.group("prefixed")
-        return token.upper()
+    for match in _WORD_CATEGORY_RE.finditer(rejection_reason):
+        if _FAIL_STATUS_RE.match(rejection_reason[match.end() :]):
+            return match.group("token")
 
-    match = _DELIMITED_CATEGORY_RE.search(rejection_reason)
-    if match:
-        return match.group("token").upper()
+    leading = _LEADING_CATEGORY_RE.match(rejection_reason)
+    if leading:
+        bracketed = leading.group("bracketed")
+        token = bracketed or leading.group("prefixed")
+        token_end = leading.end("bracketed") if bracketed else leading.end("prefixed")
+        if not _PASS_STATUS_RE.match(rejection_reason[token_end:]):
+            return token.upper()
 
-    match = _LEADING_UPPER_TOKEN_RE.match(rejection_reason)
-    if match:
-        return match.group("token")
+    for match in _DELIMITED_CATEGORY_RE.finditer(rejection_reason):
+        if not _PASS_STATUS_RE.match(rejection_reason[match.end("token") :]):
+            return match.group("token")
+
+    leading_upper = _LEADING_UPPER_TOKEN_RE.match(rejection_reason)
+    if leading_upper and not _PASS_STATUS_RE.match(rejection_reason[leading_upper.end("token") :]):
+        return leading_upper.group("token")
+
+    for match in _WORD_CATEGORY_RE.finditer(rejection_reason):
+        if not _PASS_STATUS_RE.match(rejection_reason[match.end() :]):
+            return match.group("token")
 
     return "OTHER"
 

@@ -981,6 +981,56 @@ class TestCategoriseRejectionReason:
 
         assert _categorise_rejection_reason(reason) == "OTHER"
 
+    @pytest.mark.parametrize(
+        ("reason", "expected"),
+        [
+            (
+                "Note: scope: fine. APPROACH_AUTH: forbids",
+                "APPROACH_AUTH",
+            ),
+            (
+                "the change widens scope: touches unrelated module; APPROACH_AUTH: forbids",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: PASS, APPROACH_AUTH: FAIL -- acceptance criteria and Manifest must change together",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: PASS, APPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "Scope - fine but APPROACH_AUTH fails",
+                "APPROACH_AUTH",
+            ),
+            (
+                "Rejected for an APPROACH_AUTH violation: task Approach forbids production edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "Rejected on APPROACH_AUTH grounds: task Approach forbids production edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "Criterion 1 (APPROACH_AUTH) failed; scope ok",
+                "APPROACH_AUTH",
+            ),
+            (
+                "Out of SCOPE for this task",
+                "SCOPE",
+            ),
+            (
+                "SCOPE ok; rejected for unrelated reasons",
+                "OTHER",
+            ),
+        ],
+    )
+    def test_review_edge_cases_and_failing_criterion_precedence(self, reason: str, expected: str) -> None:
+        from devbench.backlog.amendment import _categorise_rejection_reason
+
+        assert _categorise_rejection_reason(reason) == expected
+
     def test_reject_amendment_persists_approach_auth_when_reason_clears_scope(self, tmp_workspace: Path) -> None:
         from devbench.backlog.amendment import REVIEW_FAILURES_DIR_NAME
 

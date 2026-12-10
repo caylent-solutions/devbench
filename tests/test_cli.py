@@ -22295,6 +22295,173 @@ class TestCmdStartDrainEnforcement:
         log_text = " ".join(rec.getMessage() for rec in caplog.records)
         assert "[ORCHESTRATOR_DRAIN_ENFORCED]" in log_text
 
+    @pytest.mark.unit
+    def test_stop_async_iteration_with_pending_drain_enforces_drain_without_restart(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Issue #348: StopAsyncIteration with pending drain enforces drain without restarting.
+
+        When the SDK session ends with no terminal sentinel (StopAsyncIteration)
+        while a drain signal is pending and actionable work remains, cmd_start
+        must consume the drain signal, log [ORCHESTRATOR_DRAIN_ENFORCED], return
+        rc=0, claim no further units (no second SDK session), and leave the
+        premature-turn-end restart counter unused.
+        """
+        import logging
+        import sys
+        import types
+
+        signal_path = tmp_path / SESSION_SESSIONS_BASE_DIR / SESSION_DEFAULT_NAME / "drain.signal"
+        signal_path.parent.mkdir(parents=True)
+        signal_path.write_text(
+            '{"requested_at": "2026-08-19T15:22:51+00:00", "requested_by": "vscode", "reason": "operator pause"}',
+            encoding="utf-8",
+        )
+
+        session_calls = {"n": 0}
+        claimed_after_drain: list[str] = []
+
+        async def mock_query(**kwargs: object) -> object:
+            session_calls["n"] += 1
+            if session_calls["n"] == 1:
+                yield types.SimpleNamespace(result="Orchestration stopped cleanly at the drain checkpoint.")
+                return
+            claimed_after_drain.append("E3-F2-S1-T1")
+            yield types.SimpleNamespace(result="ALL_DONE")
+
+        mock_sdk: Any = types.ModuleType("claude_agent_sdk")
+        mock_sdk.ClaudeAgentOptions = MagicMock()
+        mock_sdk.query = mock_query
+
+        with (
+            patch.dict(sys.modules, {"claude_agent_sdk": mock_sdk}),
+            patch("devbench.cli.WORKSPACE_ROOT", tmp_path),
+            patch("devbench.cli._has_actionable_work_remaining", return_value=True),
+            patch(
+                "devbench.cli._should_restart_after_premature_turn_end",
+                wraps=cli._should_restart_after_premature_turn_end,
+            ) as restart_spy,
+            patch(
+                "devbench.cli._should_auto_restart_after_no_actionable",
+                return_value=(False, []),
+            ),
+            caplog.at_level(logging.INFO, logger="devbench.cli"),
+        ):
+            rc = cli.cmd_start()
+
+        log_text = " ".join(rec.getMessage() for rec in caplog.records)
+        assert rc == 0
+        assert not signal_path.exists(), "drain signal must be consumed when enforced on StopAsyncIteration"
+        assert "[ORCHESTRATOR_DRAIN_ENFORCED] reason=operator pause" in log_text
+        assert session_calls["n"] == 1, "must not start a second SDK session after drain enforcement"
+        assert claimed_after_drain == [], "must not claim further units after drain enforcement"
+        assert restart_spy.call_count == 0, "premature-turn-end restart counter must remain unused"
+        assert "[ORCHESTRATOR_PREMATURE_TURN_END]" not in log_text
+
+    @pytest.mark.unit
+    def test_stop_async_iteration_without_pending_drain_restarts_as_before(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Issue #348: StopAsyncIteration with no pending drain still restarts as before.
+
+        When the SDK session ends with no terminal sentinel while actionable
+        work remains and NO drain signal is pending, cmd_start must escalate to
+        _OrchestratePrematureTurnEnd, consume one premature-turn-end restart
+        attempt, and start a fresh SDK session.
+        """
+        import logging
+        import sys
+        import types
+
+        session_calls = {"n": 0}
+
+        async def mock_query(**kwargs: object) -> object:
+            session_calls["n"] += 1
+            if session_calls["n"] == 1:
+                yield types.SimpleNamespace(result="I'll continue automatically.")
+                return
+            yield types.SimpleNamespace(result="ALL_DONE")
+
+        mock_sdk: Any = types.ModuleType("claude_agent_sdk")
+        mock_sdk.ClaudeAgentOptions = MagicMock()
+        mock_sdk.query = mock_query
+
+        with (
+            patch.dict(sys.modules, {"claude_agent_sdk": mock_sdk}),
+            patch("devbench.cli.WORKSPACE_ROOT", tmp_path),
+            patch("devbench.cli._has_actionable_work_remaining", return_value=True),
+            patch(
+                "devbench.cli._should_restart_after_premature_turn_end",
+                wraps=cli._should_restart_after_premature_turn_end,
+            ) as restart_spy,
+            patch(
+                "devbench.cli._should_auto_restart_after_no_actionable",
+                return_value=(False, []),
+            ),
+            caplog.at_level(logging.INFO, logger="devbench.cli"),
+        ):
+            rc = cli.cmd_start()
+
+        log_text = " ".join(rec.getMessage() for rec in caplog.records)
+        assert rc == 0
+        assert session_calls["n"] == 2, "must restart into a fresh SDK session when no drain is pending"
+        assert restart_spy.call_count == 1
+        assert restart_spy.call_args.args[0] == 0
+        assert "[ORCHESTRATOR_PREMATURE_TURN_END]" in log_text
+        assert "[ORCHESTRATOR_PREMATURE_TURN_END_RESTART]" in log_text
+        assert "[ORCHESTRATOR_DRAIN_ENFORCED]" not in log_text
+
+    @pytest.mark.unit
+    def test_stop_async_iteration_with_pending_drain_and_no_actionable_work_enforces_drain(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Issue #348: StopAsyncIteration with pending drain and no actionable work left still enforces drain.
+
+        Even when no actionable work remains, a pending drain signal must end
+        via the _DrainRequested enforcement path (consuming the signal, logging
+        [ORCHESTRATOR_DRAIN_ENFORCED], returning rc=0) rather than falling
+        through to the plain break.
+        """
+        import logging
+        import sys
+        import types
+
+        signal_path = tmp_path / SESSION_SESSIONS_BASE_DIR / SESSION_DEFAULT_NAME / "drain.signal"
+        signal_path.parent.mkdir(parents=True)
+        signal_path.write_text(
+            '{"requested_at": "2026-08-19T15:22:51+00:00", "requested_by": "vscode", "reason": "final unit drain"}',
+            encoding="utf-8",
+        )
+
+        session_calls = {"n": 0}
+
+        async def mock_query(**kwargs: object) -> object:
+            session_calls["n"] += 1
+            yield types.SimpleNamespace(result="Orchestration stopped cleanly at the drain checkpoint.")
+
+        mock_sdk: Any = types.ModuleType("claude_agent_sdk")
+        mock_sdk.ClaudeAgentOptions = MagicMock()
+        mock_sdk.query = mock_query
+
+        with (
+            patch.dict(sys.modules, {"claude_agent_sdk": mock_sdk}),
+            patch("devbench.cli.WORKSPACE_ROOT", tmp_path),
+            patch("devbench.cli._has_actionable_work_remaining", return_value=False),
+            patch(
+                "devbench.cli._should_auto_restart_after_no_actionable",
+                return_value=(False, []),
+            ),
+            caplog.at_level(logging.INFO, logger="devbench.cli"),
+        ):
+            rc = cli.cmd_start()
+
+        log_text = " ".join(rec.getMessage() for rec in caplog.records)
+        assert rc == 0
+        assert not signal_path.exists(), "drain signal must be consumed when enforced on StopAsyncIteration"
+        assert "[ORCHESTRATOR_DRAIN_ENFORCED] reason=final unit drain" in log_text
+        assert session_calls["n"] == 1
+        assert "[ORCHESTRATOR_PREMATURE_TURN_END]" not in log_text
+
 
 class TestCmdStartWritesRestartMarker:
     """Issue #215: ``cmd_start`` writes ``<workspace>/.devbench/last-restart``

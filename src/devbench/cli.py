@@ -2508,7 +2508,8 @@ def cmd_sync_blocked() -> int:
 
     Conversely, for every ``blocked`` TASK whose dependencies are now
     satisfied AND that has NO ``[BLOCKED_PENDING_PROPOSAL]`` marker
-    pointing at a still-open proposal:
+    pointing at a still-open proposal AND NO unresolved
+    ``[OPERATOR_INPUT_REQUIRED]`` audit row:
 
     - ``blocked`` -> ``in-queue`` with a ``[UNBLOCKED] deps satisfied``
       audit entry.
@@ -2520,7 +2521,9 @@ def cmd_sync_blocked() -> int:
     operator triage when a backlog has drifted out of sync after manual
     edits.
 
-    Returns 0 always; output is a JSON envelope listing every flip.
+    Returns 0 always; output is a JSON envelope listing every flip
+    (``flipped_to_blocked``, ``flipped_to_in_queue``) and every skipped
+    blocked task (``skipped: [{"unit_id": ..., "reason": ...}]``).
     """
     parser = BacklogParser(backlog_root=BACKLOG_ROOT, backlog_index=BACKLOG_INDEX)
     units = parser.parse_index()
@@ -2528,6 +2531,7 @@ def cmd_sync_blocked() -> int:
     manager = BacklogManager()
     flipped_to_blocked: list[str] = []
     flipped_to_in_queue: list[str] = []
+    skipped: list[dict[str, str]] = []
 
     for unit in units:
         if unit.unit_type is not WorkUnitType.TASK:
@@ -2555,6 +2559,25 @@ def cmd_sync_blocked() -> int:
                 # still non-terminal. Stale markers pointing at finished
                 # tasks no longer represent active cascade work and must
                 # not pin this task in the blocked panel forever.
+                skipped.append(
+                    {
+                        "unit_id": unit.id,
+                        "reason": "open [BLOCKED_PENDING_PROPOSAL] marker target not yet terminal",
+                    }
+                )
+                continue
+            if _has_unresolved_operator_input_tag(wu_file):
+                # Issue #364 (sibling of #350): do not re-queue a unit awaiting
+                # operator input; an [UNBLOCKED] row clears the tag.
+                skipped.append(
+                    {
+                        "unit_id": unit.id,
+                        "reason": (
+                            f"operator action required: an unresolved {OPERATOR_INPUT_REQUIRED_TAG} audit row is "
+                            "present; re-queuing would not advance it"
+                        ),
+                    }
+                )
                 continue
             manager.force_status(wu_file, BACKLOG_INDEX, unit.id, STATUS_IN_QUEUE)
             # Issue #153: ``[UNBLOCKED] deps satisfied`` is the canonical
@@ -2574,12 +2597,14 @@ def cmd_sync_blocked() -> int:
     output = {
         "flipped_to_blocked": flipped_to_blocked,
         "flipped_to_in_queue": flipped_to_in_queue,
+        "skipped": skipped,
     }
     print(json.dumps(output))
     logger.info(
-        "sync-blocked: %d -> blocked, %d -> in-queue",
+        "sync-blocked: %d -> blocked, %d -> in-queue, %d skipped",
         len(flipped_to_blocked),
         len(flipped_to_in_queue),
+        len(skipped),
     )
     return 0
 

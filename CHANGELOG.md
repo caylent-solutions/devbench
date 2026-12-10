@@ -7,6 +7,15 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`sync-blocked` re-queued units escalated with `[OPERATOR_INPUT_REQUIRED]`**
+  (#364, sibling of #350). `sync-blocked` evaluated dependency satisfaction and
+  open proposal markers only, so a unit handed to a human with an unanswered
+  `[OPERATOR_INPUT_REQUIRED]` audit row was flipped back to `in-queue` on every
+  sweep. `cmd_sync_blocked` now reuses `_has_unresolved_operator_input_tag`
+  (the same helper `cmd_reconcile_cascade` uses) to skip such units until an
+  `[UNBLOCKED]` row answers the request, and reports skipped units with their
+  reason in the `skipped` list of its JSON envelope.
+
 - **A pending drain was detected and audited by the orchestrate skill, then
   immediately undone by premature-turn-end recovery** (#348). When the
   orchestrate skill exited cleanly at step 9a after seeing a pending drain, the

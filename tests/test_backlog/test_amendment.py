@@ -1108,6 +1108,58 @@ class TestCategoriseRejectionReason:
                 "no (SCOPE) violation",
                 "OTHER",
             ),
+            (
+                "SCOPE: PASS (within linked AC); APPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: PASS \u2014 APPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: PASS - see notes; APPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "No SCOPE: violation; rejected on APPROACH_AUTH grounds",
+                "APPROACH_AUTH",
+            ),
+            (
+                "no (SCOPE): violation",
+                "OTHER",
+            ),
+            (
+                "no [SCOPE]: violation",
+                "OTHER",
+            ),
+            (
+                "SCOPE:\nPASS; APPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE:\r\nPASS; APPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: [PASS]; APPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE [PASS], APPROACH_AUTH [FAIL]",
+                "APPROACH_AUTH",
+            ),
+            (
+                "No SCOPE failures; rejected on APPROACH_AUTH grounds",
+                "APPROACH_AUTH",
+            ),
+            (
+                "Multiple APPROACH_AUTH failures; scope is fine",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: PASS | APPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
         ],
     )
     def test_review_edge_cases_and_failing_criterion_precedence(self, reason: str, expected: str) -> None:

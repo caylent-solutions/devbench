@@ -598,19 +598,19 @@ def read_review_failure_files(workspace_root: Path, task_id: str) -> list[Path]:
 _CATEGORY_TOKENS = "SCOPE|APPROACH_AUTH|JUSTIFICATION_COHERENCE|PRE_FILTER"
 
 # Status words immediately following a canonical token (optionally after a
-# closing bracket/paren and/or delimiter such as ":", "=", "-", or "(").
+# closing bracket/paren and/or delimiter such as ":", "=", "-", "(", or "[").
 # Anchored via ``.match(text, pos)`` (no leading ``^``) to avoid slicing the
-# remainder of the string on every candidate match. Whitespace quantifiers are
-# factored without adjacent/nested ``\s*``/``\s+`` so long whitespace runs
-# never trigger quadratic backtracking.
-_STATUS_SEP = r"[\]\)]?(?:[ \t]*(?:[:=\-\u2013\u2014][ \t]*\(?|\([ \t]*)|[ \t]+)?"
+# remainder of the string on every candidate match. Possessive quantifiers
+# (``*+`` / ``++``, Python 3.11+) ensure each whitespace run is consumed once
+# with zero backtracking.
+_STATUS_SEP = r"[\]\)]?(?:[ \t]*+(?:[:=\-\u2013\u2014]\s*+[\(\[]?+|[(\[][ \t]*+)|[ \t]++)?"
 _PASS_STATUS_RE = re.compile(
-    rf"{_STATUS_SEP}(?:pass(?:ed|es)?|okay|ok|fine|satisfied|met|n/a|no\s+violations?|not\s+a\s+failure)"
-    r"(?=[ \t]*(?:[,;.)\]]|\r?\n|$)|[ \t]+(?:and|but)\b)",
+    rf"{_STATUS_SEP}(?:pass(?:ed|es)?|okay|ok|fine|satisfied|met|n/a|no\s++violations?|not\s++a\s++failure)"
+    r"(?=[ \t]*+(?:[,;.)\]\(|]|\r?\n|$)|[ \t]++(?:(?:and|but)\b|[\-\u2013\u2014]++(?:\s|$)))",
     re.IGNORECASE,
 )
 _FAIL_STATUS_RE = re.compile(
-    rf"{_STATUS_SEP}(?:fail(?:ed|s|ure)?|violations?)\b",
+    rf"{_STATUS_SEP}(?:fail(?:ed|s|ures?)?|violations?)\b",
     re.IGNORECASE,
 )
 _NEGATION_PREFIX_RE = re.compile(
@@ -645,6 +645,14 @@ _LEADING_UPPER_TOKEN_RE = re.compile(
 )
 
 
+def _is_negated_failure(text: str, token_start: int, token_end: int) -> bool:
+    """Return True when ``text[token_start:token_end]`` is a negated failure."""
+    return bool(
+        _FAIL_STATUS_RE.match(text, token_end)
+        and _NEGATION_PREFIX_RE.search(text[max(0, token_start - _NEGATION_WINDOW) : token_start])
+    )
+
+
 def _categorise_rejection_reason(rejection_reason: str) -> str:
     """Classify a rejection reason string into one of ``AMENDER_REJECTION_CATEGORIES``.
 
@@ -653,14 +661,15 @@ def _categorise_rejection_reason(rejection_reason: str) -> str:
     than by bare substring scanning in fixed category order:
 
     1. Prefer an uppercase canonical token explicitly followed by a failure
-       status (``FAIL`` / ``fails`` / ``failed`` / ``failure`` / ``violation``),
-       skipping negated occurrences preceded by ``no`` / ``not`` / ``without``.
+       status (``FAIL`` / ``fails`` / ``failed`` / ``failure`` / ``failures`` /
+       ``violation`` / ``violations``), skipping negated occurrences preceded
+       by ``no`` / ``not`` / ``without``.
     2. Leading canonical category marker (``TOKEN:``, ``TOKEN -``, ``[TOKEN]``,
        or bare ``TOKEN``), skipping tokens followed by a pass status
        (``PASS`` / ``ok`` / ``okay`` / ``fine`` / ``satisfied`` / ``met`` /
        ``n/a`` / ``no violation`` / ``no violations`` / ``not a failure``).
     3. Inline colon-delimited uppercase canonical token (``TOKEN:`` / ``(TOKEN):``),
-       skipping cleared tokens.
+       skipping cleared tokens and negated failures.
     4. Leading standalone uppercase canonical token followed by whitespace,
        skipping cleared tokens.
     5. Last-resort case-sensitive whole-word uppercase token match, skipping
@@ -682,8 +691,13 @@ def _categorise_rejection_reason(rejection_reason: str) -> str:
             return token.upper()
 
     for match in _DELIMITED_CATEGORY_RE.finditer(rejection_reason):
-        if not _PASS_STATUS_RE.match(rejection_reason, match.end("token")):
-            return match.group("token")
+        token_start = match.start("token")
+        token_end = match.end("token")
+        if _PASS_STATUS_RE.match(rejection_reason, token_end):
+            continue
+        if _is_negated_failure(rejection_reason, token_start, token_end):
+            continue
+        return match.group("token")
 
     leading_upper = _LEADING_UPPER_TOKEN_RE.match(rejection_reason)
     if leading_upper and not _PASS_STATUS_RE.match(rejection_reason, leading_upper.end("token")):
@@ -692,9 +706,7 @@ def _categorise_rejection_reason(rejection_reason: str) -> str:
     for match in _WORD_CATEGORY_RE.finditer(rejection_reason):
         if _PASS_STATUS_RE.match(rejection_reason, match.end()):
             continue
-        if _FAIL_STATUS_RE.match(rejection_reason, match.end()) and _NEGATION_PREFIX_RE.search(
-            rejection_reason[max(0, match.start() - _NEGATION_WINDOW) : match.start()]
-        ):
+        if _is_negated_failure(rejection_reason, match.start(), match.end()):
             continue
         return match.group("token")
 

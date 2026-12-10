@@ -1084,6 +1084,30 @@ class TestCategoriseRejectionReason:
                 "SCOPE: not a failure. APPROACH_AUTH: forbids",
                 "APPROACH_AUTH",
             ),
+            (
+                "SCOPE: PASS\nAPPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: PASS\r\nAPPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "No SCOPE violations; rejected on APPROACH_AUTH grounds",
+                "APPROACH_AUTH",
+            ),
+            (
+                "APPROACH_AUTH: no [SCOPE] violation; task Approach forbids production edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "no (SCOPE) violation; rejected on APPROACH_AUTH grounds",
+                "APPROACH_AUTH",
+            ),
+            (
+                "no (SCOPE) violation",
+                "OTHER",
+            ),
         ],
     )
     def test_review_edge_cases_and_failing_criterion_precedence(self, reason: str, expected: str) -> None:
@@ -1116,6 +1140,18 @@ class TestCategoriseRejectionReason:
         elapsed = time.monotonic() - start
         assert result == "APPROACH_AUTH"
         assert elapsed < 2.0
+
+    def test_long_whitespace_run_does_not_backtrack_quadratically(self) -> None:
+        import time
+
+        from devbench.backlog.amendment import _categorise_rejection_reason
+
+        reason = "SCOPE" + (" " * 50_000) + "x"
+        start = time.monotonic()
+        result = _categorise_rejection_reason(reason)
+        elapsed = time.monotonic() - start
+        assert result == "SCOPE"
+        assert elapsed < 1.0
 
     def test_reject_amendment_persists_approach_auth_when_reason_clears_scope(self, tmp_workspace: Path) -> None:
         from devbench.backlog.amendment import REVIEW_FAILURES_DIR_NAME

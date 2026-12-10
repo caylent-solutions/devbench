@@ -600,19 +600,21 @@ _CATEGORY_TOKENS = "SCOPE|APPROACH_AUTH|JUSTIFICATION_COHERENCE|PRE_FILTER"
 # Status words immediately following a canonical token (optionally after a
 # closing bracket/paren and/or delimiter such as ":", "=", "-", or "(").
 # Anchored via ``.match(text, pos)`` (no leading ``^``) to avoid slicing the
-# remainder of the string on every candidate match.
-_STATUS_SEP = r"(?:[\]\)]?\s*(?:[:=\-\u2013\u2014]\s*\(?|\(\s*|\s+))?"
+# remainder of the string on every candidate match. Whitespace quantifiers are
+# factored without adjacent/nested ``\s*``/``\s+`` so long whitespace runs
+# never trigger quadratic backtracking.
+_STATUS_SEP = r"[\]\)]?(?:[ \t]*(?:[:=\-\u2013\u2014][ \t]*\(?|\([ \t]*)|[ \t]+)?"
 _PASS_STATUS_RE = re.compile(
     rf"{_STATUS_SEP}(?:pass(?:ed|es)?|okay|ok|fine|satisfied|met|n/a|no\s+violations?|not\s+a\s+failure)"
-    r"(?=\s*(?:[,;.)\]]|$|\s+(?:and|but)\b))",
+    r"(?=[ \t]*(?:[,;.)\]]|\r?\n|$)|[ \t]+(?:and|but)\b)",
     re.IGNORECASE,
 )
 _FAIL_STATUS_RE = re.compile(
-    rf"{_STATUS_SEP}(?:fail(?:ed|s|ure)?|violation)\b",
+    rf"{_STATUS_SEP}(?:fail(?:ed|s|ure)?|violations?)\b",
     re.IGNORECASE,
 )
 _NEGATION_PREFIX_RE = re.compile(
-    r"\b(?:no|not|without)(?:\s+(?:a|an))?\s+$",
+    r"\b(?:no|not|without)(?:\s+(?:a|an))?\s+[\[\(]?$",
     re.IGNORECASE,
 )
 _NEGATION_WINDOW = 32

@@ -138,9 +138,9 @@ fi
 
 The `|| true` on the three git commands is intentional: a file can be tracked-and-modified, tracked-and-restored-to-head, or untracked-and-new, and the trio collectively handles all cases without failing the pipeline. Every OTHER step is strict -- any non-zero exit aborts the verdict.
 
-**Verdict-emission contract (issue #156).** The amender-rejection JSON written by `reject-amendment` already follows the schema-v1 review-failures shape (judge=`manifest_amender`), so no separate `log-rejection-feedback` invocation is required. The category code surfaced in the rejection reason flows into `categories[0].code` via the legacy heuristic; valid codes are `SCOPE` / `APPROACH_AUTH` / `JUSTIFICATION_COHERENCE` / `PRE_FILTER` / `OTHER`. See `docs/review-feedback-vocabulary.md` for the full registry.
+**Verdict-emission contract (issue #156).** The amender-rejection JSON written by `reject-amendment` already follows the schema-v1 review-failures shape (judge=`manifest_amender`), so no separate `log-rejection-feedback` invocation is required. The failing category token surfaced in the rejection reason flows into `categories[0].code`; valid codes are `SCOPE` / `APPROACH_AUTH` / `JUSTIFICATION_COHERENCE` / `PRE_FILTER` / `OTHER`. See `docs/review-feedback-vocabulary.md` for the full registry.
 
-**Rejection-reason category tokens (issue #154).** When you write the rejection reason in step 3, surface one of the canonical category tokens inline so the feedback collector can route the retry: `SCOPE` / `APPROACH_AUTH` / `JUSTIFICATION_COHERENCE` / `PRE_FILTER`. Reasons that do not name a category fall back to `OTHER`. Example:
+**Rejection-reason category tokens (issue #154, #362).** When you write the rejection reason in step 3, lead with the failing canonical category token as a `TOKEN:` prefix so the feedback collector routes the retry accurately: `SCOPE:` / `APPROACH_AUTH:` / `JUSTIFICATION_COHERENCE:` / `PRE_FILTER:`. Reasons that do not name a failing category fall back to `OTHER`. Example:
 - `"SCOPE: amendment lists files outside the linked AC's blast radius"`
 - `"APPROACH_AUTH: task Approach forbids production-code changes; bug should be escalated via write-proposal"`
 - `"JUSTIFICATION_COHERENCE: justification claims BOM fix but diff rewrites auth middleware"`

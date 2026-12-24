@@ -4391,10 +4391,15 @@ class TestIsChorePath:
     def test_chore_path_boundary(self, path: str, expected: bool) -> None:
         assert BacklogManager._is_chore_path(path) is expected
 
-    def test_shell_script_declared_as_production_source_is_not_a_chore(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(BacklogManager, "_configured_production_source_extensions", staticmethod(lambda: (".sh",)))
-        assert not BacklogManager._is_chore_path("src/run.sh")
-        assert BacklogManager._is_chore_path("tools/install.sh")
+    @pytest.mark.parametrize("filename", ["install.sh", "Dockerfile.yaml", "Dockerfile.lock"])
+    def test_build_tool_declared_as_production_source_is_not_a_chore(
+        self, monkeypatch: pytest.MonkeyPatch, filename: str
+    ) -> None:
+        monkeypatch.setattr(
+            BacklogManager, "_configured_production_source_extensions", staticmethod(lambda: (".sh", ".yaml", ".lock"))
+        )
+        assert not BacklogManager._is_chore_path(f"src/{filename}")
+        assert BacklogManager._is_chore_path(f"tools/{filename}")
 
 
 class TestExtractTaskType:

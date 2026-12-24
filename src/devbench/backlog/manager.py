@@ -2791,18 +2791,18 @@ class BacklogManager:
         and shell scripts must respect workspace production-source settings.
         """
         lower = path.lower()
-        if lower.endswith(cls._CHORE_EXTRA_EXTS):
-            return True
-        if any(lower.endswith(ext) for ext, tier in cls._NON_PY_EXTS_TO_TIER.items() if tier != "Markdown"):
-            return True
-
         basename = lower.rsplit("/", 1)[-1]
         is_build_tool = (
             basename in {"dockerfile", "makefile", ".dockerignore"}
             or re.fullmatch(r"dockerfile\..+", basename) is not None
             or basename.endswith(".sh")
         )
-        return is_build_tool and not cls._is_production_source(path)
+        # Dockerfile variants can also match a config or lockfile suffix.
+        if is_build_tool:
+            return not cls._is_production_source(path)
+        if lower.endswith(cls._CHORE_EXTRA_EXTS):
+            return True
+        return any(lower.endswith(ext) for ext, tier in cls._NON_PY_EXTS_TO_TIER.items() if tier != "Markdown")
 
     @staticmethod
     def _is_real_manifest_path(path: str) -> bool:

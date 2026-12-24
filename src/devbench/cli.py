@@ -149,6 +149,7 @@ from devbench.backlog.manager import (
     _extract_wu_title,
     count_review_fails_for_judge,
     green_green_observed_satisfied,
+    operator_input_hold_reason,
     red_gate_satisfied,
     resolve_judge_retry_budget,
 )
@@ -243,7 +244,6 @@ from devbench.constants import (
     FINALIZE_COMMIT_TEMPLATE,
     FINALIZE_PR_TITLE_TEMPLATE,
     KNOWN_JUDGE_NAMES,
-    OPERATOR_INPUT_REQUIRED_TAG,
     ORCHESTRATOR_AUTO_RESTART_AUDIT_PREFIX,
     ORCHESTRATOR_BLOCK_QUARANTINE_AUDIT_PREFIX,
     ORCHESTRATOR_ONLY_TDD_PHASES,
@@ -2556,7 +2556,7 @@ def cmd_sync_blocked() -> int:
                 continue
             # Issues #364, #382: checked first, so that an unreadable file is
             # skipped with a reason before anything else tries to parse it.
-            hold_reason = _operator_input_hold_reason(wu_file)
+            hold_reason = operator_input_hold_reason(wu_file)
             if hold_reason:
                 skipped.append({"unit_id": unit.id, "reason": hold_reason})
                 continue
@@ -2661,75 +2661,6 @@ def _notify_blocked_classification_transitions(units: list) -> None:
     prune_notification_state_for_unblocked(workspace_root, blocked_task_ids)
 
 
-# A work-unit comment row opens with ``[<timestamp> <zone>] [<author>]``; the
-# run of bracketed upper-case tags right after it names the events it records.
-_COMMENT_ROW_HEADER_RE: re.Pattern[str] = re.compile(r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2} [A-Za-z0-9_+\-]+\] \[[^\]]+\]")
-_LEADING_TAGS_RE: re.Pattern[str] = re.compile(r"(?:\s*\[[A-Z][A-Z0-9_]*\])*")
-_TAG_RE: re.Pattern[str] = re.compile(r"\[[A-Z][A-Z0-9_]*\]")
-
-
-def _has_outstanding_operator_request(comments: str) -> bool:
-    """Return True when the latest operator-input request in ``comments`` is unanswered.
-
-    The two directions are deliberately asymmetric, so that doubt keeps the
-    unit blocked:
-
-    - Only a ``[UNBLOCKED]`` leading tag on a timestamped, authored row answers
-      a request. The same text quoted in prose does not.
-    - A request is the tag among a line's leading tags, or anywhere in a
-      ``[BLOCKED]`` row including its continuation lines.
-    """
-    outstanding = False
-    in_blocked_row = False
-    for line in comments.splitlines():
-        header = _COMMENT_ROW_HEADER_RE.match(line)
-        message = line[header.end() :] if header else line.lstrip()
-        leading = _LEADING_TAGS_RE.match(message)
-        tags = _TAG_RE.findall(leading.group()) if leading else []
-        if header:
-            if "[UNBLOCKED]" in tags:
-                outstanding = in_blocked_row = False
-                continue
-            in_blocked_row = "[BLOCKED]" in tags
-        if OPERATOR_INPUT_REQUIRED_TAG in tags or (in_blocked_row and OPERATOR_INPUT_REQUIRED_TAG in message):
-            outstanding = True
-    return outstanding
-
-
-def _operator_input_hold_reason(wu_file: Path) -> str | None:
-    """Return why ``wu_file`` must stay blocked for an operator, or ``None`` if it need not.
-
-    An agent that cannot proceed without a human writes
-    ``[BLOCKED] [OPERATOR_INPUT_REQUIRED] ...`` into the unit's Comments. Until
-    an operator answers it, re-queuing the unit only produces another identical
-    block, so both reconciliation sweeps treat the request as a hard stop.
-
-    A later ``[UNBLOCKED]`` row clears it, because that is what an operator (or
-    a command acting on an operator's instruction) writes when the request has
-    been satisfied. ``[CASCADE_RECONCILED]`` deliberately does NOT clear it:
-    the cascade is not the operator, and letting its own audit row count as an
-    answer is precisely the loop this guard exists to break.
-
-    Fails closed: a file that cannot be read is held, with a reason distinct
-    from that of a confirmed request. Scans the ``## Comments`` body only, so
-    the tag quoted in a Description or Approach cannot pin a unit closed.
-    """
-    try:
-        content = wu_file.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        return (
-            "operator-input state could not be verified: work-unit file is unreadable "
-            f"({type(exc).__name__}); leaving blocked"
-        )
-    comments = BacklogManager()._extract_sections(content).get("Comments", "")
-    if not _has_outstanding_operator_request(comments):
-        return None
-    return (
-        f"operator action required: an unresolved {OPERATOR_INPUT_REQUIRED_TAG} audit row is "
-        "present; re-queuing would not advance it"
-    )
-
-
 def cmd_reconcile_cascade() -> int:
     """Reconcile every blocked task against marker target + regular dep state.
 
@@ -2800,7 +2731,7 @@ def cmd_reconcile_cascade() -> int:
         # no recovery signal -- which is exactly the crash-mid-write case this
         # command exists to repair (issue #150), so keying on it would defeat
         # the cascade's own purpose.
-        hold_reason = _operator_input_hold_reason(wu_file)
+        hold_reason = operator_input_hold_reason(wu_file)
         if hold_reason:
             skipped.append({"unit_id": unit.id, "reason": hold_reason})
             continue

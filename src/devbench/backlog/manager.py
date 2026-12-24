@@ -59,6 +59,7 @@ from devbench.constants import (
     EXPECTED_OUTPUT_NONE,
     FAILURE_DIGEST_RE,
     GATED_TASK_TYPES,
+    OPERATOR_INPUT_REQUIRED_TAG,
     RED_OBSERVED_ENTRY_LINE_RE,
     RED_OBSERVED_MESSAGE_FIELDS_RE,
     STATUS_BLOCKED,
@@ -132,6 +133,83 @@ _BLOCKED_PENDING_PROPOSAL_RE: re.Pattern[str] = re.compile(
 # below.  Single source of truth so the manager does not re-parse work-unit
 # files just to surface a Slack-friendly title.
 _WU_TITLE_RE: re.Pattern[str] = re.compile(r"^#\s+\S+:\s*(.+?)\s*$", re.MULTILINE)
+
+
+# A work-unit comment row opens with ``[<timestamp> <zone>] [<author>]``; the
+# run of bracketed upper-case tags right after it names the events it records.
+_COMMENT_ROW_HEADER_RE: re.Pattern[str] = re.compile(
+    r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2} [A-Za-z0-9_+\-]+\] \[(?P<author>[^\]]+)\]"
+)
+_LEADING_TAGS_RE: re.Pattern[str] = re.compile(r"(?:\s*\[[A-Z][A-Z0-9_]*\])*")
+_TAG_RE: re.Pattern[str] = re.compile(r"\[[A-Z][A-Z0-9_]*\]")
+
+# Authors devbench's own automation writes under. Its ``[UNBLOCKED]`` rows
+# record a re-queue; they are never an operator's answer.
+_AUTOMATION_AUTHORS: frozenset[str] = frozenset({"backlog_manager", "agent/backlog_manager"})
+
+
+def _has_outstanding_operator_request(comments: str) -> bool:
+    """Return True when the latest operator-input request in ``comments`` is unanswered.
+
+    The two directions are deliberately asymmetric, so that doubt keeps the
+    unit blocked:
+
+    - Only a ``[UNBLOCKED]`` leading tag on a timestamped row, written by
+      someone other than devbench's own automation, answers a request. The
+      same text quoted in prose does not.
+    - A request is the tag among a line's leading tags, or anywhere in a
+      ``[BLOCKED]`` row including its continuation lines.
+    """
+    outstanding = False
+    in_blocked_row = False
+    for line in comments.splitlines():
+        header = _COMMENT_ROW_HEADER_RE.match(line)
+        message = line[header.end() :] if header else line.lstrip()
+        leading = _LEADING_TAGS_RE.match(message)
+        tags = _TAG_RE.findall(leading.group()) if leading else []
+        if header:
+            if "[UNBLOCKED]" in tags and header.group("author") not in _AUTOMATION_AUTHORS:
+                outstanding = in_blocked_row = False
+                continue
+            in_blocked_row = "[BLOCKED]" in tags
+        if OPERATOR_INPUT_REQUIRED_TAG in tags or (in_blocked_row and OPERATOR_INPUT_REQUIRED_TAG in message):
+            outstanding = True
+    return outstanding
+
+
+def operator_input_hold_reason(wu_file: Path) -> str | None:
+    """Return why ``wu_file`` must stay blocked for an operator, or ``None`` if it need not.
+
+    An agent that cannot proceed without a human writes
+    ``[BLOCKED] [OPERATOR_INPUT_REQUIRED] ...`` into the unit's Comments. Until
+    an operator answers it, re-queuing the unit only produces another identical
+    block, so every automatic re-queue path treats the request as a hard stop:
+    both dependency cascades, ``sync-blocked`` and ``reconcile-cascade``.
+
+    A later ``[UNBLOCKED]`` row clears it, because that is what an operator (or
+    a command acting on an operator's instruction) writes when the request has
+    been satisfied. Rows devbench's automation writes deliberately do NOT clear
+    it: a sweep is not the operator, and letting its own audit row count as an
+    answer is precisely the loop this guard exists to break.
+
+    Fails closed: a file that cannot be read is held, with a reason distinct
+    from that of a confirmed request. Scans the ``## Comments`` body only, so
+    the tag quoted in a Description or Approach cannot pin a unit closed.
+    """
+    try:
+        content = wu_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return (
+            "operator-input state could not be verified: work-unit file is unreadable "
+            f"({type(exc).__name__}); leaving blocked"
+        )
+    comments = BacklogManager._extract_sections(content).get("Comments", "")
+    if not _has_outstanding_operator_request(comments):
+        return None
+    return (
+        f"operator action required: an unresolved {OPERATOR_INPUT_REQUIRED_TAG} audit row is "
+        "present; re-queuing would not advance it"
+    )
 
 
 def _extract_wu_title(work_unit_path: Path, fallback: str) -> str:
@@ -1847,6 +1925,14 @@ class BacklogManager:
         comments = sections.get("Comments", "")
         return set(_BLOCKED_PENDING_PROPOSAL_RE.findall(comments))
 
+    def _held_for_operator(self, unit_id: str, work_unit_path: Path) -> bool:
+        """Return True, and log why, when a cascade must leave ``unit_id`` blocked."""
+        reason = operator_input_hold_reason(work_unit_path)
+        if reason is None:
+            return False
+        self.logger.info("Not auto-requeuing %s -- %s", unit_id, reason)
+        return True
+
     def _auto_requeue_marker_dependents(self, backlog_index: Path, newly_done_id: str) -> None:
         """Auto-requeue any blocked task whose promoted proposals are now all terminal.
 
@@ -1871,6 +1957,8 @@ class BacklogManager:
            (``done`` or ``declined``). Unknown IDs (e.g. rejected proposals
            no longer in the index) count as non-terminal so the cascade
            stays conservative.
+        5. No operator-input request is outstanding
+           (:func:`operator_input_hold_reason`, issue #382).
 
         Tasks that block for other reasons (review failure, git-ops error,
         operator intervention) never carry the marker and stay manual. The
@@ -1929,6 +2017,8 @@ class BacklogManager:
                 continue
             if not marker_ids.issubset(terminal_ids):
                 continue
+            if self._held_for_operator(row_id, candidate_file):
+                continue
 
             sorted_markers = sorted(marker_ids)
             self.logger.info(
@@ -1970,6 +2060,8 @@ class BacklogManager:
            declared Dependencies table.
         4. Every other entry in its Dependencies table is in a terminal
            state (``done`` or ``declined``).
+        5. No operator-input request is outstanding
+           (:func:`operator_input_hold_reason`, issue #382).
 
         The transition uses :meth:`force_status` and writes a single
         ``[UNBLOCKED] [CASCADE_RESOLVED]`` audit comment naming the dep
@@ -2015,6 +2107,8 @@ class BacklogManager:
             if newly_done_id not in declared_deps:
                 continue
             if not set(declared_deps).issubset(terminal_ids):
+                continue
+            if self._held_for_operator(row_id, candidate_file):
                 continue
 
             self.logger.info(

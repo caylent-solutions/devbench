@@ -637,10 +637,10 @@ Useful as a pre-flight sweep before `devbench next` (after manual edits to the b
 
 #### Operator-input guard
 
-`sync-blocked` and `reconcile-cascade` share one guard over the unit's `## Comments` rows. A comment row opens with `[<timestamp> <zone>] [<author>]`, followed by its event tags.
+Every automatic path from `blocked` to `in-queue` shares one guard over the unit's `## Comments` rows: `sync-blocked`, `reconcile-cascade`, and the two cascades that run when a dependency reaches `done` or `declined`. A comment row opens with `[<timestamp> <zone>] [<author>]`, followed by its event tags.
 
 - **Request:** `[OPERATOR_INPUT_REQUIRED]` among a row's event tags, or anywhere in a `[BLOCKED]` row.
-- **Answer:** `[UNBLOCKED]` among the event tags of a later, timestamped row. The same text quoted in prose does not count, and neither does `[CASCADE_RECONCILED]`. To answer a request, run `devbench log-comment operator <id> "[UNBLOCKED] <decision>"`.
+- **Answer:** `[UNBLOCKED]` among the event tags of a later, timestamped row. The same text quoted in prose does not count, and neither does `[CASCADE_RECONCILED]` or an `[UNBLOCKED]` row that devbench's own automation (`backlog_manager`) wrote. To answer a request, run `devbench log-comment operator <id> "[UNBLOCKED] <decision>"`.
 - **Unreadable file:** the unit stays blocked, and the skip reason says its operator-input state could not be verified. A file that is already unreadable when the command starts aborts the whole command while the backlog is being parsed, so nothing is re-queued.
 
 ### `reconcile-cascade`

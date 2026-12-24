@@ -7,16 +7,20 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- **The operator-input guard failed open and matched tags anywhere in a
-  comment** (#382, follow-up to #364 and #350). An unreadable or invalid UTF-8
-  work-unit file counted as having no outstanding request, and an
-  `[UNBLOCKED]` quoted in prose answered one. The guard shared by
-  `sync-blocked` and `reconcile-cascade` now holds a unit it cannot read, with
-  its own skip reason, and accepts an answer only from an `[UNBLOCKED]` tag on
-  a timestamped, authored comment row. A hand-written `[UNBLOCKED]` without
-  that prefix no longer clears a request. Both commands now run the guard
-  before the proposal-marker and dependency checks, so a unit held for both
-  reports the operator-input reason.
+- **A finished dependency re-queued units waiting on a human, and the
+  operator-input guard failed open** (#382, follow-up to #364 and #350). The
+  two cascades that run on a `done` or `declined` transition never checked for
+  an `[OPERATOR_INPUT_REQUIRED]` request, and the dependency-table one wrote an
+  `[UNBLOCKED]` row that then counted as the answer. Separately, an unreadable
+  or invalid UTF-8 work-unit file counted as having no outstanding request, and
+  an `[UNBLOCKED]` quoted in prose answered one. All four automatic re-queue
+  paths now share one guard: it holds a unit it cannot read, with its own skip
+  reason, and accepts an answer only from an `[UNBLOCKED]` tag on a
+  timestamped comment row that devbench's automation did not write. A
+  hand-written `[UNBLOCKED]` without that prefix no longer clears a request.
+  `sync-blocked` and `reconcile-cascade` now run the guard before the
+  proposal-marker and dependency checks, so a unit held for both reports the
+  operator-input reason.
 
 - **`sync-blocked` re-queued units escalated with `[OPERATOR_INPUT_REQUIRED]`**
   (#364, sibling of #350). `sync-blocked` evaluated dependency satisfaction and

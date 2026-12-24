@@ -2785,19 +2785,24 @@ class BacklogManager:
 
     @classmethod
     def _is_chore_path(cls, path: str) -> bool:
-        """Return True if the path is a dependency/config/lockfile entry.
+        """Recognize dependencies, config, lockfiles and build tooling.
 
-        Used by the ``chore`` task-type invariant (FR-4.1). Reuses the
-        existing config/dependency tiers already tracked by
-        ``_NON_PY_EXTS_TO_TIER`` (HCL, YAML, JSON, XML, TOML) -- excluding
-        Markdown, which the ``docs`` task type owns instead -- plus a small
-        set of lockfile/legacy-config extensions with no dedicated tier
-        entry.
+        The ``chore`` invariant accepts Markdown separately. Build filenames
+        and shell scripts must respect workspace production-source settings.
         """
         lower = path.lower()
-        if any(lower.endswith(ext) for ext in cls._CHORE_EXTRA_EXTS):
+        if lower.endswith(cls._CHORE_EXTRA_EXTS):
             return True
-        return any(lower.endswith(ext) for ext, tier in cls._NON_PY_EXTS_TO_TIER.items() if tier != "Markdown")
+        if any(lower.endswith(ext) for ext, tier in cls._NON_PY_EXTS_TO_TIER.items() if tier != "Markdown"):
+            return True
+
+        basename = lower.rsplit("/", 1)[-1]
+        is_build_tool = (
+            basename in {"dockerfile", "makefile", ".dockerignore"}
+            or re.fullmatch(r"dockerfile\..+", basename) is not None
+            or basename.endswith(".sh")
+        )
+        return is_build_tool and not cls._is_production_source(path)
 
     @staticmethod
     def _is_real_manifest_path(path: str) -> bool:
@@ -3292,9 +3297,8 @@ class BacklogManager:
         - ``docs``: every Manifest row must be a documentation/markdown path
           OR a documentation-pinning test path (db-300: a docs task may
           legitimately own a test that pins its own documentation).
-        - ``chore``: every Manifest row must be a dependency/config/lockfile
-          path OR a documentation/markdown path (db-300: a chore task may
-          legitimately own ``CHANGELOG.md``).
+        - ``chore``: every Manifest row must be a dependency/config/lockfile,
+          build tooling or documentation/markdown path.
         - ``refactor``: exempt from the per-row invariants enforced here --
           its green-green runtime requirement is a TDD-cycle-log concern,
           out of scope for this static Manifest check.
@@ -3401,7 +3405,7 @@ class BacklogManager:
         ),
         TASK_TYPE_CHORE: (
             ("_is_chore_path", "_is_documentation_path"),
-            "dependency/config/lockfile or documentation/markdown",
+            "dependency/config/lockfile, build tooling or documentation/markdown",
         ),
     }
 

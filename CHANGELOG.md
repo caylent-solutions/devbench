@@ -7,6 +7,17 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The operator-input guard failed open and matched tags anywhere in a
+  comment** (#382, follow-up to #364 and #350). An unreadable or invalid UTF-8
+  work-unit file counted as having no outstanding request, and an
+  `[UNBLOCKED]` quoted in prose answered one. The guard shared by
+  `sync-blocked` and `reconcile-cascade` now holds a unit it cannot read, with
+  its own skip reason, and accepts an answer only from an `[UNBLOCKED]` tag on
+  a timestamped, authored comment row. A hand-written `[UNBLOCKED]` without
+  that prefix no longer clears a request. Both commands now run the guard
+  before the proposal-marker and dependency checks, so a unit held for both
+  reports the operator-input reason.
+
 - **`sync-blocked` re-queued units escalated with `[OPERATOR_INPUT_REQUIRED]`**
   (#364, sibling of #350). `sync-blocked` evaluated dependency satisfaction and
   open proposal markers only, so a unit handed to a human with an unanswered

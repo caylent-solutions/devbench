@@ -37,9 +37,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from devbench.config_loader import RuntimeConfig
 
-from devbench.backlog.manager import BacklogManager
+from devbench.backlog.manager import BacklogManager, operator_input_hold_reason
 from devbench.backlog.parser import BacklogParser
-from devbench.comment_time import audit_timestamp_to_utc, comment_timestamp
+from devbench.comment_time import audit_timestamp_to_utc, comment_timestamp, indent_continuation_lines
 from devbench.constants import (
     COMMENT_AGENT_TEMPLATE,
     COMMENTS_SECTION_HEADER,
@@ -519,6 +519,8 @@ def classify_blocked_task(
        reintroduced (or a pre-flatten audit row is still on disk), and
        a ``make start`` restart cannot resolve it (issue #183).
     1. ``HELD`` -- the task's own status in the backlog index is ``hold``.
+    1a. ``OPERATOR_ACTION_REQUIRED`` -- an operator-input request is
+       unanswered (issue #382); nothing below can clear the task.
     2. ``BLOCKED_ON_HELD`` -- the task carries a ``[BLOCKED_PENDING_PROPOSAL]``
        marker whose target is in ``hold``.
     3. ``AUTO_CLEARING_VIA_PROPOSAL`` -- at least one non-terminal, non-HOLD
@@ -564,7 +566,10 @@ def classify_blocked_task(
     if _task_status_is_hold(backlog_root, backlog_index, task_id):
         return BlockedTaskState.HELD
 
-    if source_file is None:
+    # No file to read, or (issue #382) an unanswered operator-input request.
+    # No cascade or sweep will move such a task, so no marker or dependency
+    # bucket may report it as clearing on its own.
+    if source_file is None or operator_input_hold_reason(source_file) is not None:
         return BlockedTaskState.OPERATOR_ACTION_REQUIRED
 
     mgr = BacklogManager()
@@ -2197,7 +2202,7 @@ def _append_manual_dep_comment(
     the marker; this helper only does the write.
     """
     timestamp = comment_timestamp()
-    reason_body = f": {reason}" if reason else ""
+    reason_body = f": {indent_continuation_lines(reason)}" if reason else ""
     entry = COMMENT_AGENT_TEMPLATE.format(
         timestamp=timestamp,
         name="operator",
@@ -2529,7 +2534,9 @@ def _reject_unmaterialised_proposal(
     if source_file is not None:
         timestamp_human = comment_timestamp()
         message = f"[PROPOSAL_JSON_REJECTED] {source_task_id} rejected (un-materialised): {reason}"
-        entry = COMMENT_AGENT_TEMPLATE.format(timestamp=timestamp_human, name="task_factory", message=message)
+        entry = COMMENT_AGENT_TEMPLATE.format(
+            timestamp=timestamp_human, name="task_factory", message=indent_continuation_lines(message)
+        )
         content = source_file.read_text(encoding="utf-8")
         if COMMENTS_SECTION_HEADER in content:
             content = content.rstrip("\n") + "\n\n" + entry
@@ -2544,7 +2551,9 @@ def _append_reject_audit_comment(source_file: Path, task_id: str, reason: str) -
     """Write a ``[PROPOSAL_REJECTED]`` audit line to the source task."""
     timestamp = comment_timestamp()
     message = f"[PROPOSAL_REJECTED] {task_id} rejected: {reason}"
-    entry = COMMENT_AGENT_TEMPLATE.format(timestamp=timestamp, name="task_factory", message=message)
+    entry = COMMENT_AGENT_TEMPLATE.format(
+        timestamp=timestamp, name="task_factory", message=indent_continuation_lines(message)
+    )
     content = source_file.read_text(encoding="utf-8")
     if COMMENTS_SECTION_HEADER in content:
         content = content.rstrip("\n") + "\n\n" + entry

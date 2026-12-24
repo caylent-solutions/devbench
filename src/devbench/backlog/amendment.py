@@ -57,7 +57,7 @@ from devbench.backlog.manifest import (
 )
 from devbench.backlog.parser import BacklogParser
 from devbench.backlog.work_unit import WorkUnit, WorkUnitStatus
-from devbench.comment_time import comment_timestamp
+from devbench.comment_time import comment_timestamp, indent_continuation_lines
 from devbench.utils.io import atomic_write_text
 
 if TYPE_CHECKING:
@@ -657,7 +657,7 @@ def _build_audit_entry(
         message = f"{request.reason}; rejected: {rejection_reason}"
     else:
         raise ValueError(f"Unknown audit action: {action}")
-    return f"[{timestamp}] [{AMENDER_AGENT_ID}] [{action}] {message}\n"
+    return f"[{timestamp}] [{AMENDER_AGENT_ID}] [{action}] {indent_continuation_lines(message)}\n"
 
 
 def _append_audit_comment(content: str, entry: str) -> str:

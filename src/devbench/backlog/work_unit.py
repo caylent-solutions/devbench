@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
-from devbench.comment_time import comment_timestamp
+from devbench.comment_time import comment_timestamp, indent_continuation_lines
 from devbench.constants import COMMENT_ENTRY_TEMPLATE, COMMENTS_SECTION_HEADER, EM_DASH, STATUS_LINE_RE
 from devbench.utils.io import atomic_write_text
 
@@ -151,7 +151,9 @@ class WorkUnit:
         end of the file.
         """
         timestamp = comment_timestamp()
-        entry = COMMENT_ENTRY_TEMPLATE.format(timestamp=timestamp, agent_id=agent_id, action=action, message=message)
+        entry = COMMENT_ENTRY_TEMPLATE.format(
+            timestamp=timestamp, agent_id=agent_id, action=action, message=indent_continuation_lines(message)
+        )
 
         content = self.file_path.read_text()
 

@@ -1203,6 +1203,9 @@ _RESUME_STRATEGIES: frozenset[str] = frozenset({"continue_current_wu", "restart_
 def _force_status_in_queue(workspace_root: Path) -> None:
     """Force every ``in-progress`` work unit under *workspace_root* back to ``in-queue``.
 
+    A unit with an unanswered operator-input request goes to ``blocked``
+    instead (issue #382).
+
     Delegates entirely to the existing ``BacklogParser`` / ``BacklogManager``
     primitives (spec Section 3: reuse, do not reinvent) -- this function
     introduces no bespoke backlog-file parsing or status-writing logic; it
@@ -1217,10 +1220,10 @@ def _force_status_in_queue(workspace_root: Path) -> None:
             checkpoint itself was written to, rather than a process-global
             default.
     """
-    from devbench.backlog.manager import BacklogManager
+    from devbench.backlog.manager import BacklogManager, operator_input_hold_reason
     from devbench.backlog.parser import BacklogParser
     from devbench.backlog.work_unit import WorkUnitStatus
-    from devbench.constants import BACKLOG_SUBDIR, STATUS_IN_QUEUE
+    from devbench.constants import BACKLOG_SUBDIR, STATUS_BLOCKED, STATUS_IN_QUEUE
 
     backlog_index = workspace_root / "BACKLOG.md"
     backlog_root = workspace_root / BACKLOG_SUBDIR
@@ -1229,7 +1232,8 @@ def _force_status_in_queue(workspace_root: Path) -> None:
     manager = BacklogManager()
     for unit in units:
         if unit.status is WorkUnitStatus.IN_PROGRESS:
-            manager.force_status(unit.file_path, backlog_index, unit.id, STATUS_IN_QUEUE)
+            held = operator_input_hold_reason(unit.file_path) is not None
+            manager.force_status(unit.file_path, backlog_index, unit.id, STATUS_BLOCKED if held else STATUS_IN_QUEUE)
 
 
 def _apply_resume_strategy(strategy: str, workspace_root: Path) -> None:

@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from devbench.backlog.work_unit import WorkUnitType
-from devbench.comment_time import comment_timestamp, tdd_timestamp
+from devbench.comment_time import comment_timestamp, indent_continuation_lines, tdd_timestamp
 from devbench.constants import (
     ALL_REQUIRED_JUDGE_NAMES,
     BACKLOG_INDEX_CELL_COUNT,
@@ -143,36 +143,61 @@ _COMMENT_ROW_HEADER_RE: re.Pattern[str] = re.compile(
 _LEADING_TAGS_RE: re.Pattern[str] = re.compile(r"(?:\s*\[[A-Z][A-Z0-9_]*\])*")
 _TAG_RE: re.Pattern[str] = re.compile(r"\[[A-Z][A-Z0-9_]*\]")
 
-# Authors devbench's own automation writes under. Its ``[UNBLOCKED]`` rows
-# record a re-queue; they are never an operator's answer.
-_AUTOMATION_AUTHORS: frozenset[str] = frozenset({"backlog_manager", "agent/backlog_manager"})
+# Only these rows answer a request: ``log-comment operator`` writes
+# ``agent/operator``, and passing ``agent/operator`` as the name doubles the
+# prefix. Agent and automation rows never stand in for the operator.
+_OPERATOR_AUTHOR_RE: re.Pattern[str] = re.compile(r"(?:agent/)*operator")
+
+# A span in backticks or quotes that opens on a bracket: a quoted tag or row.
+# The boundaries stop apostrophes and inch marks from pairing up across a line.
+_QUOTED_MARKER_RE: re.Pattern[str] = re.compile(r"""(?<!\w)(?:`\[[^`]*`|"\[[^"]*"|'\[[^']*')(?!\w)""")
 
 
-def _has_outstanding_operator_request(comments: str) -> bool:
-    """Return True when the latest operator-input request in ``comments`` is unanswered.
+def _comment_lines(content: str) -> list[str]:
+    """Return the lines of ``content`` that can carry an operator request or answer.
+
+    These are the ``## Comments`` body, plus any timestamped row further down
+    the file: rows are appended at end of file, so a heading added after
+    ``## Comments`` must not hide the ones written since.
+    """
+    lines: list[str] = []
+    in_comments = False
+    seen_comments = False
+    for line in content.splitlines():
+        if line.startswith("## "):
+            in_comments = line[3:].split(":")[0].strip() == "Comments"
+            seen_comments = seen_comments or in_comments
+        elif in_comments or (seen_comments and _COMMENT_ROW_HEADER_RE.match(line)):
+            lines.append(line)
+    return lines
+
+
+def _has_outstanding_operator_request(lines: list[str]) -> bool:
+    """Return True when the latest operator-input request in ``lines`` is unanswered.
 
     The two directions are deliberately asymmetric, so that doubt keeps the
     unit blocked:
 
-    - Only a ``[UNBLOCKED]`` leading tag on a timestamped row, written by
-      someone other than devbench's own automation, answers a request. The
-      same text quoted in prose does not.
-    - A request is the tag among a line's leading tags, or anywhere in a
-      ``[BLOCKED]`` row including its continuation lines.
+    - Only a ``[UNBLOCKED]`` leading tag on a timestamped row written by the
+      operator answers a request.
+    - A request is the tag anywhere in a line, however the line is written.
+      The one exception is a tag quoted in backticks or quotes outside a
+      ``[BLOCKED]`` row, which is someone talking about the tag.
     """
     outstanding = False
     in_blocked_row = False
-    for line in comments.splitlines():
+    for line in lines:
         header = _COMMENT_ROW_HEADER_RE.match(line)
-        message = line[header.end() :] if header else line.lstrip()
-        leading = _LEADING_TAGS_RE.match(message)
-        tags = _TAG_RE.findall(leading.group()) if leading else []
+        message = line[header.end() :] if header else line
         if header:
-            if "[UNBLOCKED]" in tags and header.group("author") not in _AUTOMATION_AUTHORS:
+            leading = _LEADING_TAGS_RE.match(message)
+            tags = _TAG_RE.findall(leading.group()) if leading else []
+            if "[UNBLOCKED]" in tags and _OPERATOR_AUTHOR_RE.fullmatch(header.group("author")):
                 outstanding = in_blocked_row = False
                 continue
             in_blocked_row = "[BLOCKED]" in tags
-        if OPERATOR_INPUT_REQUIRED_TAG in tags or (in_blocked_row and OPERATOR_INPUT_REQUIRED_TAG in message):
+        searched = message if in_blocked_row else _QUOTED_MARKER_RE.sub("", message)
+        if OPERATOR_INPUT_REQUIRED_TAG in searched:
             outstanding = True
     return outstanding
 
@@ -186,15 +211,15 @@ def operator_input_hold_reason(wu_file: Path) -> str | None:
     block, so every automatic re-queue path treats the request as a hard stop:
     both dependency cascades, ``sync-blocked`` and ``reconcile-cascade``.
 
-    A later ``[UNBLOCKED]`` row clears it, because that is what an operator (or
-    a command acting on an operator's instruction) writes when the request has
-    been satisfied. Rows devbench's automation writes deliberately do NOT clear
-    it: a sweep is not the operator, and letting its own audit row count as an
-    answer is precisely the loop this guard exists to break.
+    A later ``[UNBLOCKED]`` row written by the operator clears it
+    (``devbench log-comment operator <id> "[UNBLOCKED] <decision>"``). Rows from
+    agents and from devbench's automation deliberately do NOT clear it: a sweep
+    is not the operator, and letting its own audit row count as an answer is
+    precisely the loop this guard exists to break.
 
     Fails closed: a file that cannot be read is held, with a reason distinct
-    from that of a confirmed request. Scans the ``## Comments`` body only, so
-    the tag quoted in a Description or Approach cannot pin a unit closed.
+    from that of a confirmed request. Scans comment rows only, so the tag
+    quoted in a Description or Approach cannot pin a unit closed.
     """
     try:
         content = wu_file.read_text(encoding="utf-8")
@@ -203,8 +228,7 @@ def operator_input_hold_reason(wu_file: Path) -> str | None:
             "operator-input state could not be verified: work-unit file is unreadable "
             f"({type(exc).__name__}); leaving blocked"
         )
-    comments = BacklogManager._extract_sections(content).get("Comments", "")
-    if not _has_outstanding_operator_request(comments):
+    if not _has_outstanding_operator_request(_comment_lines(content)):
         return None
     return (
         f"operator action required: an unresolved {OPERATOR_INPUT_REQUIRED_TAG} audit row is "
@@ -1925,6 +1949,16 @@ class BacklogManager:
         comments = sections.get("Comments", "")
         return set(_BLOCKED_PENDING_PROPOSAL_RE.findall(comments))
 
+    def _read_requeue_candidate(self, unit_id: str, work_unit_path: Path) -> str | None:
+        """Return a cascade candidate's text, or ``None`` (logged) when it cannot be read."""
+        try:
+            return work_unit_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            self.logger.warning(
+                "Not auto-requeuing %s -- cannot read %s (%s)", unit_id, work_unit_path, type(exc).__name__
+            )
+            return None
+
     def _held_for_operator(self, unit_id: str, work_unit_path: Path) -> bool:
         """Return True, and log why, when a cascade must leave ``unit_id`` blocked."""
         reason = operator_input_hold_reason(work_unit_path)
@@ -2007,7 +2041,9 @@ class BacklogManager:
             # which silently skipped tasks where task-factory wired the dep via
             # a marker-only reference (no Dependencies-table row), leaving them
             # stuck in ``blocked`` after the marker target reached ``done``.
-            content = candidate_file.read_text(encoding="utf-8")
+            content = self._read_requeue_candidate(row_id, candidate_file)
+            if content is None:
+                continue
             marker_ids = self._extract_pending_proposal_markers(candidate_file)
             if not marker_ids:
                 continue
@@ -2098,11 +2134,13 @@ class BacklogManager:
                 )
                 continue
 
+            content = self._read_requeue_candidate(row_id, candidate_file)
+            if content is None:
+                continue
             # Marker cascade owns marker-bearing candidates.
             if self._extract_pending_proposal_markers(candidate_file):
                 continue
 
-            content = candidate_file.read_text(encoding="utf-8")
             declared_deps = self._parse_candidate_dependencies(content)
             if newly_done_id not in declared_deps:
                 continue
@@ -2275,7 +2313,7 @@ class BacklogManager:
             timestamp=timestamp,
             agent_id="backlog_manager",
             action=action,
-            message=message,
+            message=indent_continuation_lines(message),
         )
 
         content = work_unit_path.read_text(encoding="utf-8")
@@ -2304,7 +2342,7 @@ class BacklogManager:
         entry = COMMENT_AGENT_TEMPLATE.format(
             timestamp=timestamp,
             name=agent_name,
-            message=message,
+            message=indent_continuation_lines(message),
         )
 
         content = work_unit_path.read_text(encoding="utf-8")

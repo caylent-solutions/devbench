@@ -127,3 +127,13 @@ def tdd_timestamp(moment: datetime | None = None) -> str:
     if instant.tzinfo is None:
         instant = instant.replace(tzinfo=UTC)
     return instant.astimezone(resolve_comment_timezone()).isoformat()
+
+
+def indent_continuation_lines(message: str) -> str:
+    """Return ``message`` with every line after the first indented.
+
+    A comment row and a ``## `` heading are recognised at the start of a line,
+    so an indented continuation can be mistaken for neither. Splits on every
+    boundary ``str.splitlines`` honours, which is what the readers use.
+    """
+    return "\n  ".join(message.splitlines())

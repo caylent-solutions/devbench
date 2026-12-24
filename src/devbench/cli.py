@@ -190,7 +190,7 @@ from devbench.backlog.work_unit import (
     WorkUnitStatus,
     WorkUnitType,
 )
-from devbench.comment_time import audit_timestamp_to_utc, comment_timestamp
+from devbench.comment_time import audit_timestamp_to_utc, comment_timestamp, indent_continuation_lines
 from devbench.config import (
     AGENT_MODELS,
     BACKLOG_INDEX,
@@ -817,6 +817,8 @@ def _print_blocked_row(u: WorkUnit, units_by_id: dict[str, WorkUnit]) -> None:
         note_parts.append(f"pending proposal {markers[0]}")
     if unsatisfied:
         note_parts.append(f"blocker {unsatisfied}")
+    if wu_file is not None and operator_input_hold_reason(wu_file) is not None:
+        note_parts.append("awaiting operator input")
     note = ", ".join(note_parts) if note_parts else "no open marker / blocker found"
     print(f"  {u.id} -- {u.title}  ({note})")
     # Issue #153: surface most-recent unsuperseded ``[BLOCKED]`` audit so
@@ -4921,7 +4923,7 @@ def cmd_log_comment(agent_name: str, unit_id: str, message: str) -> int:
     entry = COMMENT_AGENT_TEMPLATE.format(
         timestamp=timestamp,
         name=agent_name,
-        message=message,
+        message=indent_continuation_lines(message),
     )
 
     content = wu_file.read_text(encoding="utf-8")
@@ -11215,7 +11217,7 @@ def _find_in_flight_wu(units: list[WorkUnit]) -> WorkUnit | None:
 
 
 def _requeue_in_flight_wu(wu: WorkUnit | None, session_name: str) -> None:
-    """Return *wu* to ``in-queue`` and append an ``[INTERRUPTED_ON_STOP]`` audit comment.
+    """Release *wu* and append an ``[INTERRUPTED_ON_STOP]`` audit comment.
 
     Called by the SIGTERM handler in ``cmd_start`` to release the in-flight
     work unit when the run stops, so the next run picks it up where it left
@@ -11230,6 +11232,10 @@ def _requeue_in_flight_wu(wu: WorkUnit | None, session_name: str) -> None:
     the queue it was claimed from -- and pairing that with the quarantine
     restore on the claim path means the unit resumes on the attempt it had
     already produced.
+
+    The exception is a unit with an unanswered operator-input request
+    (issue #382), which goes to ``blocked`` so that no run claims it again
+    before the operator answers.
 
     When *wu* is ``None`` (no in-flight unit found), this function is a no-op.
 
@@ -11249,8 +11255,11 @@ def _requeue_in_flight_wu(wu: WorkUnit | None, session_name: str) -> None:
     checkpoint_sha = _checkpoint_in_flight_work(wu)
 
     mgr = BacklogManager()
-    mgr.force_status(wu.file_path, BACKLOG_INDEX, wu.id, STATUS_IN_QUEUE)
+    held = operator_input_hold_reason(wu.file_path) is not None
+    mgr.force_status(wu.file_path, BACKLOG_INDEX, wu.id, STATUS_BLOCKED if held else STATUS_IN_QUEUE)
     detail = f" checkpoint={checkpoint_sha}" if checkpoint_sha else ""
+    if held:
+        detail += " left blocked: awaiting operator input"
     mgr._append_agent_comment(
         wu.file_path,
         "orchestrator",

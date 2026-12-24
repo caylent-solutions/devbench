@@ -637,11 +637,16 @@ Useful as a pre-flight sweep before `devbench next` (after manual edits to the b
 
 #### Operator-input guard
 
-Every automatic path from `blocked` to `in-queue` shares one guard over the unit's `## Comments` rows: `sync-blocked`, `reconcile-cascade`, and the two cascades that run when a dependency reaches `done` or `declined`. A comment row opens with `[<timestamp> <zone>] [<author>]`, followed by its event tags.
+A unit waiting on a human is not moved back towards the queue automatically. One guard covers `sync-blocked`, `reconcile-cascade`, the two cascades that run when a dependency reaches `done` or `declined`, and the release of an in-flight unit when a run stops or restarts it (which leaves such a unit `blocked`).
 
-- **Request:** `[OPERATOR_INPUT_REQUIRED]` among a row's event tags, or anywhere in a `[BLOCKED]` row.
-- **Answer:** `[UNBLOCKED]` among the event tags of a later, timestamped row. The same text quoted in prose does not count, and neither does `[CASCADE_RECONCILED]` or an `[UNBLOCKED]` row that devbench's own automation (`backlog_manager`) wrote. To answer a request, run `devbench log-comment operator <id> "[UNBLOCKED] <decision>"`.
-- **Unreadable file:** the unit stays blocked, and the skip reason says its operator-input state could not be verified. A file that is already unreadable when the command starts aborts the whole command while the backlog is being parsed, so nothing is re-queued.
+The guard reads the unit's comment rows: the `## Comments` section, plus any timestamped row further down the file. A row opens with `[<timestamp> <zone>] [<author>]`, followed by its event tags.
+
+- **Request:** `[OPERATOR_INPUT_REQUIRED]` anywhere in a line. A tag quoted in backticks or quotes is ignored, except in a `[BLOCKED]` row.
+- **Answer:** `[UNBLOCKED]` among the event tags of a later row written by `operator`. Rows written by agents or by devbench's automation do not count, and neither does `[CASCADE_RECONCILED]`.
+- **To answer:** run `devbench log-comment operator <id> "[UNBLOCKED] <decision>"`, then `devbench sync-blocked`. A dependency that has already finished will not finish again, so nothing else re-queues the unit.
+- **While held:** `status --detail` shows the unit as needing the operator, with the note `awaiting operator input`.
+- **Operator override:** `set-status` and `unhold` are not guarded. They move the unit, but leave the request unanswered, so a later automatic re-queue still holds it.
+- **Unreadable file:** the unit stays where it is. The sweeps report that its operator-input state could not be verified, and the cascades log a warning naming the file. A file that is already unreadable when a command parses the backlog aborts that command, with an error naming the file, before anything is re-queued.
 
 ### `reconcile-cascade`
 
@@ -660,6 +665,8 @@ Output is a JSON envelope of the form `{"flipped": [...], "skipped": [...], "rol
 ```
 reconcile-cascade: <n> flipped, <m> skipped, <k> parent(s) rolled up
 ```
+
+Units with an unanswered operator-input request stay `blocked` and are listed in `skipped`; see the [operator-input guard](#operator-input-guard).
 
 Useful for triage when a backlog has drifted out of sync (a promoted proposal's auto-requeue trigger never fired, a process crashed mid-write) or after upgrading past the #332 fix, when existing backlogs may already be stranded and need the repair pass once. `devbench next`'s "no actionable units" message names both `validate-backlog` and `reconcile-cascade` as the next diagnostic steps.
 

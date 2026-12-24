@@ -19,10 +19,12 @@ manifest_amendment:
 
 Two amendment reasons are sanctioned by default:
 
-- `tdd_green_production_fix` -- a production fix that TDD GREEN exposed, not pre-declared in the Changes Manifest. Unrestricted paths.
+- `tdd_green_production_fix` -- a production fix that TDD GREEN exposed, not pre-declared in the Changes Manifest. This reason adds no path restrictions of its own.
 - `doc_sync_review_fix` (FR-11, db-327) -- an out-of-Manifest documentation sync mandated by a current-round `doc_review` REVIEW_FAIL. Restricted to documentation (`.md`) or documentation-pinning test paths only; the deterministic path guard rejects any other path with `Amendment reason 'doc_sync_review_fix' only permits documentation (.md) or documentation-pinning test paths, but these are not: <bad_paths>`.
 
-With `enabled: false` (the default, and the behavior of any backlog that has never configured this section), the workflow is inert: the executor does not emit amendment requests, the amender agent is never invoked, and the existing review pipeline runs exactly as before.
+For either reason, each added path must also satisfy the [task type's per-row rules](backlog-contract.md). Both `request-amendment` and `apply-amendment` check the current declaration before writing. For example, a `test-only` task can add a documentation-pinning test under `doc_sync_review_fix`, but it cannot add `docs/guide.md`. If the same task must own both changes, ask the operator to review whether `docs` fits the whole manifest. Otherwise, split the documentation work into a separate task. Amendments never change the task type.
+
+With `enabled: false`, the executor does not emit amendment requests and the amender agent is never invoked.
 
 ## The three-layer decision architecture
 
@@ -30,13 +32,13 @@ Amendments are processed through a three-layer sandwich. Structural invariants a
 
 ### Layer 1 -- deterministic pre-filter
 
-Implemented in `src/devbench/backlog/amendment.py::PreFilter`. Every rule below is unit-tested one-to-one. If any check fails the amendment is rejected with a specific reproducible error and the LLM is never invoked.
+Implemented in `src/devbench/backlog/amendment.py` by `PreFilter` and `write_request`. If a check fails, the CLI reports the error before the semantic judge runs.
 
 - The backlog config has `manifest_amendment.enabled: true`.
 - The request JSON parses and matches the amendment schema (see below).
 - The task ID exists in the backlog and its current status is `in-progress`.
 - The request's `reason` appears in the backlog's configured `allowed_reasons`.
-- Every path in `files_to_add` appears in the task branch's staged diff against base (no unrelated files smuggled in).
+- Every path in `files_to_add` satisfies the reason and task-type rules above and has a staged, unstaged, or untracked change in the target repo.
 - No path in `files_to_add` is already present in the Changes Manifest (no silent duplicates).
 - Every entry in `linked_acs` appears verbatim in the task's `## Acceptance Criteria` section.
 - The count of amendments applied to this task in the current executor run is below `max_requests_per_execution`.
@@ -137,7 +139,7 @@ The directory layout mirrors `<workspace>/.devbench/ci-failures/` (used by `_han
 
 - **It does not weaken `AC-FINAL-015`.** The Changes Manifest mismatch rule still fires; amendments are the only path to a manifest change, and every amendment is audited.
 - **It does not let the executor edit work-unit files directly.** The guard hook `guard-work-unit-write.sh` continues to block Edit/Write on `backlog/**/*.md`. The CLI writes via subprocess, bypassing the hook the same way `log-verdict` has always worked.
-- **It does not allow amendments outside the staged diff.** Every file in `files_to_add` must be in the staged diff against base; the pre-filter rejects attempts to include unrelated files.
+- **It does not change the task type.** Each added path must satisfy the current task's per-row rules and have a staged, unstaged, or untracked change in the target repository.
 - **It does not let a removal carry work out of scope.** `files_to_remove` only drops rows whose files have no staged, unstaged, or untracked changes, so removal can never be used to move real work outside the unit's reviewed Manifest.
 - **It does not retry.** One pending request per task at a time; `max_requests_per_execution` caps the total per executor run. If the amender rejects, the task blocks for human review.
 - **It does not cover validation-gate tasks.** Validation gates (empty Changes Manifest / Approach that forbids production-code changes) never stage a fix, so they never produce an amendment request for the amender to review. When a validation gate surfaces an out-of-scope production bug, the executor uses a separate path -- the BUG ESCALATION FOR VALIDATION GATES procedure in `plugin/devbench-orchestrate/agents/executor.md`, which writes a proposal JSON directly so task-factory can materialise follow-up work units. See [ADR-06: Validation-gate bug escalation](adr/06-validation-gate-bug-escalation.md) and [docs/task-factory.md](task-factory.md) for the full flow.

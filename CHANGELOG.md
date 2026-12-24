@@ -7,6 +7,11 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Manifest amendments could pass review and then roll back on a task-type
+  conflict** (#363). Both `request-amendment` and `apply-amendment` now check
+  added paths against the current task type before writing. A `test-only`
+  task that requests a Markdown file gets an actionable error immediately.
+
 - **`sync-blocked` re-queued units escalated with `[OPERATOR_INPUT_REQUIRED]`**
   (#364, sibling of #350). `sync-blocked` evaluated dependency satisfaction and
   open proposal markers only, so a unit handed to a human with an unanswered

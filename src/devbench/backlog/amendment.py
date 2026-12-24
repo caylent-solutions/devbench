@@ -28,6 +28,7 @@ Two amendment reasons are sanctioned (``ALLOWED_AMENDMENT_REASONS``):
 ``tdd_green_production_fix`` (unrestricted paths) and
 ``doc_sync_review_fix`` (FR-11, db-327 -- restricted to documentation or
 documentation-pinning test paths via ``_check_reason_path_guard``).
+Both reasons must respect the declared task type's per-row restrictions.
 
 Pre-filter checks (schema, task state, file-in-diff, etc.) live in
 ``cmd_request_amendment`` in the CLI layer and in ``apply_amendment`` /
@@ -58,6 +59,7 @@ from devbench.backlog.manifest import (
 from devbench.backlog.parser import BacklogParser
 from devbench.backlog.work_unit import WorkUnit, WorkUnitStatus
 from devbench.comment_time import comment_timestamp
+from devbench.constants import TASK_TYPE_TEST_ONLY
 from devbench.utils.io import atomic_write_text
 
 if TYPE_CHECKING:
@@ -282,6 +284,26 @@ def _check_reason_path_guard(reason: str, files: list[AmendmentFileEntry]) -> No
         )
 
 
+def _check_task_type_paths(request: AmendmentRequest, content: str) -> None:
+    """Reject additions that would violate the task's per-row Manifest rule.
+
+    Adding a row cannot break an aggregate production-source requirement.
+    Layer 3 still checks the complete Manifest after any removals.
+    """
+    task_type = BacklogManager._extract_task_type(content)
+    if task_type is None or task_type not in BacklogManager._TASK_TYPE_ROW_INVARIANTS:
+        return
+
+    errors: list[str] = []
+    paths = [entry.path for entry in request.files_to_add]
+    BacklogManager()._check_task_type_manifest_invariant(request.task_id, task_type, paths, errors)
+    if errors:
+        remedy = "Ask an operator to correct the task type or split the work into a separate task."
+        if task_type == TASK_TYPE_TEST_ONLY and request.reason == DOC_SYNC_REVIEW_FIX_REASON:
+            remedy = "Ask an operator to change the task type to 'docs' or split out the documentation work."
+        raise AmendmentError(f"{' '.join(errors)} {remedy}")
+
+
 def _resolve_allowed_reasons(allowed_reasons: frozenset[str] | None) -> frozenset[str]:
     """Return the reason set to enforce, preferring the per-backlog configuration.
 
@@ -310,6 +332,8 @@ def write_request(
     workspace_root: Path,
     request: AmendmentRequest,
     allowed_reasons: frozenset[str] | None = None,
+    *,
+    unit_file: Path | None = None,
 ) -> Path:
     """Persist ``request`` to the pending-amendments directory.
 
@@ -317,6 +341,10 @@ def write_request(
     or if the reason is outside the effective allowed set. ``allowed_reasons``
     is the backlog's configured narrowing; ``None`` enforces every reason
     devbench implements.
+
+    The CLI passes the resolved work-unit path. Library callers use the
+    workspace index when present. Standalone request serialization without
+    an index defers the task-type check until apply.
     """
     target = request_path(workspace_root, request.task_id)
     if target.exists():
@@ -328,6 +356,11 @@ def write_request(
     if request.reason not in effective:
         raise AmendmentError(f"Amendment reason {request.reason!r} is not in allowed reasons: {sorted(effective)}")
     _check_reason_path_guard(request.reason, request.files_to_add)
+    backlog_index = workspace_root / "BACKLOG.md"
+    if unit_file is None and backlog_index.exists():
+        unit_file = _resolve_task_file(backlog_index, request.task_id)
+    if unit_file is not None:
+        _check_task_type_paths(request, unit_file.read_text(encoding="utf-8"))
     target.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(target, json.dumps(request.to_dict(), indent=2) + "\n")
     return target
@@ -411,6 +444,7 @@ def apply_amendment(
     wu_file = _resolve_task_file(backlog_index, task_id)
 
     original_content = wu_file.read_text(encoding="utf-8")
+    _check_task_type_paths(request, original_content)
 
     # FR-10 (db-312): capture the backlog's pre-amendment error set BEFORE
     # any write, so the Layer 3 post-check below can distinguish errors this

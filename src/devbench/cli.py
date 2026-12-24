@@ -150,6 +150,7 @@ from devbench.backlog.manager import (
     count_review_fails_for_judge,
     green_green_observed_satisfied,
     operator_input_hold_reason,
+    outstanding_operator_request,
     red_gate_satisfied,
     resolve_judge_retry_budget,
 )
@@ -825,7 +826,13 @@ def _print_blocked_row(u: WorkUnit, units_by_id: dict[str, WorkUnit]) -> None:
     # the operator sees WHY the task is blocked. Audits superseded by a
     # later ``[UNBLOCKED]`` / ``[CASCADE_RESOLVED]`` are filtered out
     # (the file stays append-only; only the rendered panel hides stale rows).
-    for audit in _unsuperseded_blocked_audits(content):
+    audits = _unsuperseded_blocked_audits(content)
+    # Issue #382: that filter supersedes on any later ``[UNBLOCKED]`` text, so
+    # put the unanswered question back when the guard still holds the unit on it.
+    request = outstanding_operator_request(content)
+    if request is not None and request not in audits:
+        audits.insert(0, request)
+    for audit in audits:
         print(f"      {audit}")
 
 
@@ -4854,7 +4861,7 @@ def cmd_log_verdict(judge_name: str, unit_id: str, verdict: str, feedback: str =
         timestamp=timestamp,
         agent_id=agent_id,
         action=action,
-        message=feedback,
+        message=indent_continuation_lines(feedback),
     )
 
     content = wu_file.read_text(encoding="utf-8")

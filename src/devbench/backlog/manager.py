@@ -148,9 +148,9 @@ _TAG_RE: re.Pattern[str] = re.compile(r"\[[A-Z][A-Z0-9_]*\]")
 # prefix. Agent and automation rows never stand in for the operator.
 _OPERATOR_AUTHOR_RE: re.Pattern[str] = re.compile(r"(?:agent/)*operator")
 
-# A span in backticks or quotes that opens on a bracket: a quoted tag or row.
-# The boundaries stop apostrophes and inch marks from pairing up across a line.
-_QUOTED_MARKER_RE: re.Pattern[str] = re.compile(r"""(?<!\w)(?:`\[[^`]*`|"\[[^"]*"|'\[[^']*')(?!\w)""")
+# Backticks or quotes around bracketed tags and nothing else: someone naming a
+# marker. Anything more inside them is read as ordinary text.
+_QUOTED_MARKER_RE: re.Pattern[str] = re.compile(r"""(?<!\w)([`"'])(?:\[[^\[\]]*\]\s*)+\1(?!\w)""")
 
 
 def _comment_lines(content: str) -> list[str]:
@@ -163,17 +163,24 @@ def _comment_lines(content: str) -> list[str]:
     lines: list[str] = []
     in_comments = False
     seen_comments = False
+    in_later_row = False
     for line in content.splitlines():
         if line.startswith("## "):
             in_comments = line[3:].split(":")[0].strip() == "Comments"
             seen_comments = seen_comments or in_comments
-        elif in_comments or (seen_comments and _COMMENT_ROW_HEADER_RE.match(line)):
+            in_later_row = False
+        elif in_comments:
             lines.append(line)
+        elif seen_comments:
+            # A row outside the section keeps its indented continuation lines.
+            in_later_row = bool(_COMMENT_ROW_HEADER_RE.match(line)) or (in_later_row and line.startswith("  "))
+            if in_later_row:
+                lines.append(line)
     return lines
 
 
-def _has_outstanding_operator_request(lines: list[str]) -> bool:
-    """Return True when the latest operator-input request in ``lines`` is unanswered.
+def outstanding_operator_request(content: str) -> str | None:
+    """Return the line of a work unit's latest unanswered operator-input request, if any.
 
     The two directions are deliberately asymmetric, so that doubt keeps the
     unit blocked:
@@ -181,24 +188,24 @@ def _has_outstanding_operator_request(lines: list[str]) -> bool:
     - Only a ``[UNBLOCKED]`` leading tag on a timestamped row written by the
       operator answers a request.
     - A request is the tag anywhere in a line, however the line is written.
-      The one exception is a tag quoted in backticks or quotes outside a
-      ``[BLOCKED]`` row, which is someone talking about the tag.
+      The one exception, outside a ``[BLOCKED]`` row, is backticks or quotes
+      around bracketed tags alone, which is someone naming the marker.
     """
-    outstanding = False
+    outstanding: str | None = None
     in_blocked_row = False
-    for line in lines:
+    for line in _comment_lines(content):
         header = _COMMENT_ROW_HEADER_RE.match(line)
         message = line[header.end() :] if header else line
         if header:
             leading = _LEADING_TAGS_RE.match(message)
             tags = _TAG_RE.findall(leading.group()) if leading else []
             if "[UNBLOCKED]" in tags and _OPERATOR_AUTHOR_RE.fullmatch(header.group("author")):
-                outstanding = in_blocked_row = False
+                outstanding, in_blocked_row = None, False
                 continue
             in_blocked_row = "[BLOCKED]" in tags
         searched = message if in_blocked_row else _QUOTED_MARKER_RE.sub("", message)
         if OPERATOR_INPUT_REQUIRED_TAG in searched:
-            outstanding = True
+            outstanding = line.strip()
     return outstanding
 
 
@@ -228,7 +235,7 @@ def operator_input_hold_reason(wu_file: Path) -> str | None:
             "operator-input state could not be verified: work-unit file is unreadable "
             f"({type(exc).__name__}); leaving blocked"
         )
-    if not _has_outstanding_operator_request(_comment_lines(content)):
+    if outstanding_operator_request(content) is None:
         return None
     return (
         f"operator action required: an unresolved {OPERATOR_INPUT_REQUIRED_TAG} audit row is "

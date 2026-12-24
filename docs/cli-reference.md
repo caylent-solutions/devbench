@@ -641,11 +641,13 @@ A unit waiting on a human is not moved back towards the queue automatically. One
 
 The guard reads the unit's comment rows: the `## Comments` section, plus any timestamped row further down the file. A row opens with `[<timestamp> <zone>] [<author>]`, followed by its event tags.
 
-- **Request:** `[OPERATOR_INPUT_REQUIRED]` anywhere in a line. A tag quoted in backticks or quotes is ignored, except in a `[BLOCKED]` row.
+- **Request:** `[OPERATOR_INPUT_REQUIRED]` anywhere in a line. Outside a `[BLOCKED]` row, the tag is ignored when backticks or quotes surround bracketed tags and nothing else.
 - **Answer:** `[UNBLOCKED]` among the event tags of a later row written by `operator`. Rows written by agents or by devbench's automation do not count, and neither does `[CASCADE_RECONCILED]`.
-- **To answer:** run `devbench log-comment operator <id> "[UNBLOCKED] <decision>"`, then `devbench sync-blocked`. A dependency that has already finished will not finish again, so nothing else re-queues the unit.
+- **To answer:** run `devbench log-comment operator <id> "[UNBLOCKED] <decision>"`, then `devbench sync-blocked` or `devbench reconcile-cascade`. A dependency that has already finished will not finish again, so no cascade will re-queue the unit.
 - **While held:** `status --detail` shows the unit as needing the operator, with the note `awaiting operator input`.
 - **Operator override:** `set-status` and `unhold` are not guarded. They move the unit, but leave the request unanswered, so a later automatic re-queue still holds it.
+- **Only moves out of `blocked` and releases are guarded.** `next` and `claim` will take an `in-queue` or `in-progress` unit that carries an unanswered request, so check for those after upgrading or overriding.
+- **Not authentication:** `operator` is a name, and anything that can run `log-comment` can use it.
 - **Unreadable file:** the unit stays where it is. The sweeps report that its operator-input state could not be verified, and the cascades log a warning naming the file. A file that is already unreadable when a command parses the backlog aborts that command, with an error naming the file, before anything is re-queued.
 
 ### `reconcile-cascade`

@@ -10180,6 +10180,27 @@ class TestCmdRequestAmendment:
         assert summary["reason"] == "tdd_green_production_fix"
         assert (tmp_path / ".devbench/amendments/EX-F1-S1-T1.json").exists()
 
+    def test_doc_sync_on_test_only_task_reports_remedy_without_writing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        payload = {
+            **self._VALID_PAYLOAD,
+            "reason": "doc_sync_review_fix",
+            "files_to_add": [{"path": "guide.md", "change": "sync docs"}],
+        }
+        self._stdin(monkeypatch, json.dumps(payload))
+        with self._accepting_workspace(tmp_path):
+            unit = tmp_path / "backlog/EX-F1-S1-T1.md"
+            before = unit.read_text(encoding="utf-8") + "\n## Task Type: test-only\n"
+            unit.write_text(before, encoding="utf-8")
+            (tmp_path / "target-repo/guide.md").write_text("new guide\n", encoding="utf-8")
+            assert cli.cmd_request_amendment("EX-F1-S1-T1") == 1
+
+        message = capsys.readouterr().err
+        assert "test-only" in message and "guide.md" in message and "operator" in message and "'docs'" in message
+        assert not (tmp_path / ".devbench/amendments/EX-F1-S1-T1.json").exists()
+        assert unit.read_text(encoding="utf-8") == before
+
     def test_empty_stdin_rejected(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:

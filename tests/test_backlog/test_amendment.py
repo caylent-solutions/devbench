@@ -604,6 +604,97 @@ class TestDocSyncReviewFixReason:
         assert written.exists()
 
 
+class TestAmendmentTaskTypeGuard:
+    """Issue #363: added paths must satisfy both the reason and the task type."""
+
+    @staticmethod
+    def _declare_type(workspace: Path, task_type: str) -> Path:
+        unit = workspace / "backlog/EX-F1-S1-T1.md"
+        body = unit.read_text(encoding="utf-8")
+        unit.write_text(
+            body.replace("## Description", f"## Task Type: {task_type}\n\n## Description"), encoding="utf-8"
+        )
+        return unit
+
+    @pytest.mark.parametrize(
+        ("task_type", "reason", "path"),
+        [
+            ("test-only", DOC_SYNC_REVIEW_FIX_REASON, "docs/guide.md"),
+            ("chore", DOC_SYNC_REVIEW_FIX_REASON, "tests/test_guide.py"),
+            ("docs", "tdd_green_production_fix", "src/example.py"),
+        ],
+    )
+    def test_rejects_incompatible_addition_before_writing(
+        self, tmp_workspace: Path, task_type: str, reason: str, path: str
+    ) -> None:
+        self._declare_type(tmp_workspace, task_type)
+        data = _sample_request_dict()
+        data["reason"] = reason
+        data["files_to_add"] = [{"path": path, "change": "review fix"}]
+        request = AmendmentRequest.from_dict(data)
+
+        with pytest.raises(AmendmentError) as exc:
+            write_request(tmp_workspace, request)
+
+        message = str(exc.value)
+        assert task_type in message and path in message and "operator" in message
+        assert not request_path(tmp_workspace, request.task_id).exists()
+
+    @pytest.mark.parametrize(
+        ("task_type", "path"),
+        [
+            ("test-only", "tests/test_guide.py"),
+            ("docs", "docs/guide.md"),
+            ("chore", "CHANGELOG.md"),
+            ("feature", "docs/guide.md"),
+            ("behavior-fix", "docs/guide.md"),
+            ("refactor", "docs/guide.md"),
+        ],
+    )
+    def test_compatible_addition_applies(self, tmp_workspace: Path, task_type: str, path: str) -> None:
+        unit = self._declare_type(tmp_workspace, task_type)
+        data = _sample_request_dict()
+        data["reason"] = DOC_SYNC_REVIEW_FIX_REASON
+        data["files_to_add"] = [{"path": path, "change": "review fix"}]
+        request = AmendmentRequest.from_dict(data)
+
+        write_request(tmp_workspace, request)
+        apply_amendment(tmp_workspace, tmp_workspace / "BACKLOG.md", request.task_id)
+
+        assert path in {row.file for row in parse_manifest(unit.read_text(encoding="utf-8"))}
+
+    def test_apply_rechecks_task_type_changed_after_request(self, tmp_workspace: Path) -> None:
+        data = _sample_request_dict()
+        data["reason"] = DOC_SYNC_REVIEW_FIX_REASON
+        data["files_to_add"] = [{"path": "docs/guide.md", "change": "edit guide"}]
+        pending = write_request(tmp_workspace, AmendmentRequest.from_dict(data))
+        self._declare_type(tmp_workspace, "test-only")
+
+        with pytest.raises(AmendmentError, match=r"test-only.*docs/guide\.md"):
+            apply_amendment(tmp_workspace, tmp_workspace / "BACKLOG.md", data["task_id"])
+
+        assert pending.exists()
+
+    def test_tampered_request_rejected_before_mutating_unit(
+        self, tmp_workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        unit = self._declare_type(tmp_workspace, "test-only")
+        before = unit.read_bytes()
+        data = _sample_request_dict()
+        data["reason"] = DOC_SYNC_REVIEW_FIX_REASON
+        data["files_to_add"] = [{"path": "tests/test_guide.py", "change": "pin guide"}]
+        pending = write_request(tmp_workspace, AmendmentRequest.from_dict(data))
+        data["files_to_add"].append({"path": "docs/guide.md", "change": "edit guide"})
+        pending.write_text(json.dumps(data), encoding="utf-8")
+        monkeypatch.setattr("devbench.backlog.amendment.atomic_write_text", lambda *_: pytest.fail("unexpected write"))
+
+        with pytest.raises(AmendmentError, match=r"test-only.*docs/guide\.md"):
+            apply_amendment(tmp_workspace, tmp_workspace / "BACKLOG.md", data["task_id"])
+
+        assert pending.exists()
+        assert unit.read_bytes() == before
+
+
 # ---------------------------------------------------------------------------
 # Edge cases for apply_amendment task_id / manifest / em-dash
 # ---------------------------------------------------------------------------

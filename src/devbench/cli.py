@@ -11503,7 +11503,7 @@ def cmd_request_amendment(unit_id: str) -> int:
     resolved = _resolve_unit_repo_and_path(unit_id)
     if resolved is None:
         return 1
-    _, _, repo_path = resolved
+    unit, _, repo_path = resolved
 
     try:
         PreFilter(BACKLOG_INDEX, RUNTIME_CONFIG.manifest_amendment).run_all(
@@ -11515,6 +11515,7 @@ def cmd_request_amendment(unit_id: str) -> int:
             WORKSPACE_ROOT,
             request,
             allowed_reasons=RUNTIME_CONFIG.manifest_amendment.allowed_reasons,
+            unit_file=unit.file_path,
         )
     except AmendmentError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

@@ -243,7 +243,11 @@ class BacklogParser:
         if not file_path.is_file():
             raise FileNotFoundError(f"Work-unit file not found: '{file_path}'")
 
-        content = file_path.read_text()
+        try:
+            content = file_path.read_text()
+        except UnicodeDecodeError as exc:
+            reason = f"{exc.reason} in work-unit file '{file_path}'"
+            raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end, reason) from exc
 
         # --- Title and ID from the first ``# `` heading ---
         title_match = re.search(r"^#\s+(.+)$", content, re.MULTILINE)

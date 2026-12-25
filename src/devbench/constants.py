@@ -1007,9 +1007,9 @@ VALID_ORCHESTRATE_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", 
 
 # Tag an agent writes inside a ``[BLOCKED]`` audit row when it cannot proceed
 # without a human: a decision reserved for the operator, or a repair no agent
-# tier is permitted to perform. ``reconcile-cascade`` treats an unanswered one
-# as a hard stop, because re-queuing such a unit only produces another
-# identical block.
+# tier is permitted to perform. Every automatic re-queue path treats an
+# unanswered one as a hard stop, because re-queuing such a unit only produces
+# another identical block.
 OPERATOR_INPUT_REQUIRED_TAG: str = "[OPERATOR_INPUT_REQUIRED]"
 
 # Audit marker emitted by ``_should_resume_after_quota_recovery`` on each

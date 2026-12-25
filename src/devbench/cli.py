@@ -149,6 +149,8 @@ from devbench.backlog.manager import (
     _extract_wu_title,
     count_review_fails_for_judge,
     green_green_observed_satisfied,
+    operator_input_hold_reason,
+    outstanding_operator_request,
     red_gate_satisfied,
     resolve_judge_retry_budget,
 )
@@ -189,7 +191,7 @@ from devbench.backlog.work_unit import (
     WorkUnitStatus,
     WorkUnitType,
 )
-from devbench.comment_time import audit_timestamp_to_utc, comment_timestamp
+from devbench.comment_time import audit_timestamp_to_utc, comment_timestamp, indent_continuation_lines
 from devbench.config import (
     AGENT_MODELS,
     BACKLOG_INDEX,
@@ -243,7 +245,6 @@ from devbench.constants import (
     FINALIZE_COMMIT_TEMPLATE,
     FINALIZE_PR_TITLE_TEMPLATE,
     KNOWN_JUDGE_NAMES,
-    OPERATOR_INPUT_REQUIRED_TAG,
     ORCHESTRATOR_AUTO_RESTART_AUDIT_PREFIX,
     ORCHESTRATOR_BLOCK_QUARANTINE_AUDIT_PREFIX,
     ORCHESTRATOR_ONLY_TDD_PHASES,
@@ -817,13 +818,21 @@ def _print_blocked_row(u: WorkUnit, units_by_id: dict[str, WorkUnit]) -> None:
         note_parts.append(f"pending proposal {markers[0]}")
     if unsatisfied:
         note_parts.append(f"blocker {unsatisfied}")
+    if wu_file is not None and operator_input_hold_reason(wu_file) is not None:
+        note_parts.append("awaiting operator input")
     note = ", ".join(note_parts) if note_parts else "no open marker / blocker found"
     print(f"  {u.id} -- {u.title}  ({note})")
     # Issue #153: surface most-recent unsuperseded ``[BLOCKED]`` audit so
     # the operator sees WHY the task is blocked. Audits superseded by a
     # later ``[UNBLOCKED]`` / ``[CASCADE_RESOLVED]`` are filtered out
     # (the file stays append-only; only the rendered panel hides stale rows).
-    for audit in _unsuperseded_blocked_audits(content):
+    audits = _unsuperseded_blocked_audits(content)
+    # Issue #382: that filter supersedes on any later ``[UNBLOCKED]`` text, so
+    # put the unanswered question back when the guard still holds the unit on it.
+    request = outstanding_operator_request(content)
+    if request is not None and request not in audits:
+        audits.insert(0, request)
+    for audit in audits:
         print(f"      {audit}")
 
 
@@ -2554,6 +2563,12 @@ def cmd_sync_blocked() -> int:
             wu_file = _resolve_unit_file(unit)
             if wu_file is None:
                 continue
+            # Issues #364, #382: checked first, so that an unreadable file is
+            # skipped with a reason before anything else tries to parse it.
+            hold_reason = operator_input_hold_reason(wu_file)
+            if hold_reason:
+                skipped.append({"unit_id": unit.id, "reason": hold_reason})
+                continue
             if _has_open_proposal_marker(wu_file, units_by_id):
                 # Issue #148: only skip when at least one marker target is
                 # still non-terminal. Stale markers pointing at finished
@@ -2563,19 +2578,6 @@ def cmd_sync_blocked() -> int:
                     {
                         "unit_id": unit.id,
                         "reason": "open [BLOCKED_PENDING_PROPOSAL] marker target not yet terminal",
-                    }
-                )
-                continue
-            if _has_unresolved_operator_input_tag(wu_file):
-                # Issue #364 (sibling of #350): do not re-queue a unit awaiting
-                # operator input; an [UNBLOCKED] row clears the tag.
-                skipped.append(
-                    {
-                        "unit_id": unit.id,
-                        "reason": (
-                            f"operator action required: an unresolved {OPERATOR_INPUT_REQUIRED_TAG} audit row is "
-                            "present; re-queuing would not advance it"
-                        ),
                     }
                 )
                 continue
@@ -2668,36 +2670,6 @@ def _notify_blocked_classification_transitions(units: list) -> None:
     prune_notification_state_for_unblocked(workspace_root, blocked_task_ids)
 
 
-def _has_unresolved_operator_input_tag(wu_file: Path) -> bool:
-    """Return True when ``wu_file`` carries an operator-input request nothing has answered.
-
-    An agent that cannot proceed without a human writes
-    ``[BLOCKED] [OPERATOR_INPUT_REQUIRED] ...`` into the unit's Comments. Until
-    an operator answers it, re-queuing the unit only produces another identical
-    block, so the cascade treats the tag as a hard stop.
-
-    A later ``[UNBLOCKED]`` row clears it, because that is what an operator (or
-    a command acting on an operator's instruction) writes when the request has
-    been satisfied. ``[CASCADE_RECONCILED]`` deliberately does NOT clear it:
-    the cascade is not the operator, and letting its own audit row count as an
-    answer is precisely the loop this guard exists to break.
-
-    Scans the ``## Comments`` body only, so the tag quoted in a Description or
-    Approach cannot pin a unit closed.
-    """
-    try:
-        content = wu_file.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        # Unreadable file: the surrounding sweep already reports it, and
-        # guessing "unblocked" here would re-queue a unit nobody can read.
-        return False
-    comments = BacklogManager()._extract_sections(content).get("Comments", "")
-    latest_request = comments.rfind(OPERATOR_INPUT_REQUIRED_TAG)
-    if latest_request == -1:
-        return False
-    return "[UNBLOCKED]" not in comments[latest_request:]
-
-
 def cmd_reconcile_cascade() -> int:
     """Reconcile every blocked task against marker target + regular dep state.
 
@@ -2751,6 +2723,28 @@ def cmd_reconcile_cascade() -> int:
             skipped.append({"unit_id": unit.id, "reason": "work-unit file missing"})
             continue
 
+        # Operator-input evaluation, first so that an unreadable file is
+        # skipped with a reason before anything else tries to parse it. Marker
+        # and dependency state can both be clean while the unit is still
+        # blocked on a human -- a decision gate, or a repair no agent is
+        # permitted to make. Re-queuing one of those does not advance it: the
+        # orchestrator claims it, meets the same unmet requirement, and blocks
+        # it again. Observed live, every run: the cascade flipped three units
+        # to in-queue at 07:39:59 and the orchestrator set all three back to
+        # blocked at 07:40:09, ten seconds later, then exited NO_ACTIONABLE,
+        # having written two audit rows per unit and moved nothing.
+        #
+        # Keyed to the explicit tag an agent writes when it hands a unit to a
+        # human, NOT to the OPERATOR_ACTION_REQUIRED classification. That
+        # classification also covers a unit blocked with no marker, no dep and
+        # no recovery signal -- which is exactly the crash-mid-write case this
+        # command exists to repair (issue #150), so keying on it would defeat
+        # the cascade's own purpose.
+        hold_reason = operator_input_hold_reason(wu_file)
+        if hold_reason:
+            skipped.append({"unit_id": unit.id, "reason": hold_reason})
+            continue
+
         # FR-6 (db-253 Gap 2a): route through the strict, Comments-scoped,
         # end-anchored helper so prose that merely quotes the marker syntax
         # elsewhere in the file cannot mint a phantom marker target.
@@ -2775,34 +2769,6 @@ def cmd_reconcile_cascade() -> int:
             unsatisfied = _first_unsatisfied_dep(unit, units_by_id)
             reason = f"regular dep not yet terminal: {unsatisfied}" if unsatisfied else "regular deps unsatisfied"
             skipped.append({"unit_id": unit.id, "reason": reason})
-            continue
-
-        # Operator-input evaluation. Marker and dependency state can both be
-        # clean while the unit is still blocked on a human -- a decision gate,
-        # or a repair no agent is permitted to make. Re-queuing one of those
-        # does not advance it: the orchestrator claims it, meets the same
-        # unmet requirement, and blocks it again. Observed live, every run:
-        # the cascade flipped three units to in-queue at 07:39:59 and the
-        # orchestrator set all three back to blocked at 07:40:09, ten seconds
-        # later, then exited NO_ACTIONABLE, having written two audit rows per
-        # unit and moved nothing.
-        #
-        # Keyed to the explicit tag an agent writes when it hands a unit to a
-        # human, NOT to the OPERATOR_ACTION_REQUIRED classification. That
-        # classification also covers a unit blocked with no marker, no dep and
-        # no recovery signal -- which is exactly the crash-mid-write case this
-        # command exists to repair (issue #150), so keying on it would defeat
-        # the cascade's own purpose.
-        if _has_unresolved_operator_input_tag(wu_file):
-            skipped.append(
-                {
-                    "unit_id": unit.id,
-                    "reason": (
-                        f"operator action required: an unresolved {OPERATOR_INPUT_REQUIRED_TAG} audit row is "
-                        "present; re-queuing would not advance it"
-                    ),
-                }
-            )
             continue
 
         manager.force_status(wu_file, BACKLOG_INDEX, unit.id, STATUS_IN_QUEUE)
@@ -4895,7 +4861,7 @@ def cmd_log_verdict(judge_name: str, unit_id: str, verdict: str, feedback: str =
         timestamp=timestamp,
         agent_id=agent_id,
         action=action,
-        message=feedback,
+        message=indent_continuation_lines(feedback),
     )
 
     content = wu_file.read_text(encoding="utf-8")
@@ -4964,7 +4930,7 @@ def cmd_log_comment(agent_name: str, unit_id: str, message: str) -> int:
     entry = COMMENT_AGENT_TEMPLATE.format(
         timestamp=timestamp,
         name=agent_name,
-        message=message,
+        message=indent_continuation_lines(message),
     )
 
     content = wu_file.read_text(encoding="utf-8")
@@ -11258,7 +11224,7 @@ def _find_in_flight_wu(units: list[WorkUnit]) -> WorkUnit | None:
 
 
 def _requeue_in_flight_wu(wu: WorkUnit | None, session_name: str) -> None:
-    """Return *wu* to ``in-queue`` and append an ``[INTERRUPTED_ON_STOP]`` audit comment.
+    """Release *wu* and append an ``[INTERRUPTED_ON_STOP]`` audit comment.
 
     Called by the SIGTERM handler in ``cmd_start`` to release the in-flight
     work unit when the run stops, so the next run picks it up where it left
@@ -11273,6 +11239,10 @@ def _requeue_in_flight_wu(wu: WorkUnit | None, session_name: str) -> None:
     the queue it was claimed from -- and pairing that with the quarantine
     restore on the claim path means the unit resumes on the attempt it had
     already produced.
+
+    The exception is a unit with an unanswered operator-input request
+    (issue #382), which goes to ``blocked`` so that no run claims it again
+    before the operator answers.
 
     When *wu* is ``None`` (no in-flight unit found), this function is a no-op.
 
@@ -11292,8 +11262,11 @@ def _requeue_in_flight_wu(wu: WorkUnit | None, session_name: str) -> None:
     checkpoint_sha = _checkpoint_in_flight_work(wu)
 
     mgr = BacklogManager()
-    mgr.force_status(wu.file_path, BACKLOG_INDEX, wu.id, STATUS_IN_QUEUE)
+    held = operator_input_hold_reason(wu.file_path) is not None
+    mgr.force_status(wu.file_path, BACKLOG_INDEX, wu.id, STATUS_BLOCKED if held else STATUS_IN_QUEUE)
     detail = f" checkpoint={checkpoint_sha}" if checkpoint_sha else ""
+    if held:
+        detail += " left blocked: awaiting operator input"
     mgr._append_agent_comment(
         wu.file_path,
         "orchestrator",

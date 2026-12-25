@@ -23,6 +23,7 @@ from test_tdd_gate import init_scratch_repo as _init_scratch_repo_for_cli
 from test_tdd_gate import write_scratch_file as _tdd_gate_write
 
 from devbench import cli
+from devbench.backlog.parser import BacklogParser
 from devbench.backlog.proposal import Proposal
 from devbench.backlog.work_unit import WorkUnit, WorkUnitStatus, WorkUnitType
 from devbench.constants import (
@@ -26851,3 +26852,91 @@ class TestCmdGitOpsNoOutputUnit:
 
         assert rc == 0
         assert "dirty" in wu.read_text(encoding="utf-8")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("command", "flipped_key"),
+    [("cmd_sync_blocked", "flipped_to_in_queue"), ("cmd_reconcile_cascade", "flipped")],
+)
+class TestReconciliationOperatorInputGuard:
+    """Issue #382: both sweeps fail closed and act only on real audit rows."""
+
+    _REQUEST = "[2026-01-01 00:00 UTC] [agent/orchestrator] [BLOCKED] [OPERATOR_INPUT_REQUIRED] decide\n"
+
+    @staticmethod
+    def _build(tmp_path: Path, comments: str) -> Path:
+        return _cascade_build_backlog(
+            tmp_path,
+            rows=[
+                ("E0-F1-S1-T1", "Task", "done", "None", "E0-F1-S1-T1", ""),
+                ("E0-F1-S1-T2", "Task", "blocked", "E0-F1-S1-T1", "E0-F1-S1-T2", f"## Comments\n\n{comments}"),
+            ],
+        )
+
+    @staticmethod
+    def _sweep(tmp_path: Path, index: Path, command: str, capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
+        with (
+            patch("devbench.cli.BACKLOG_ROOT", tmp_path / "backlog"),
+            patch("devbench.cli.BACKLOG_INDEX", index),
+            patch("devbench.cli.WORKSPACE_ROOT", tmp_path),
+        ):
+            assert getattr(cli, command)() == 0
+        return json.loads(capsys.readouterr().out.strip())
+
+    def test_quoted_unblocked_marker_does_not_requeue_across_sweeps(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        command: str,
+        flipped_key: str,
+    ) -> None:
+        comments = self._REQUEST + "[2026-01-02 00:00 UTC] [agent/executor] do not write [UNBLOCKED] yet\n"
+        index = self._build(tmp_path, comments)
+        wu_file = tmp_path / "backlog" / "E0-F1-S1-T2.md"
+        before = wu_file.read_text()
+
+        for _ in range(2):
+            envelope = self._sweep(tmp_path, index, command, capsys)
+            assert envelope[flipped_key] == []
+            assert "operator action required" in envelope["skipped"][0]["reason"]
+
+        assert wu_file.read_text() == before
+
+    def test_answered_request_requeues_once(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        command: str,
+        flipped_key: str,
+    ) -> None:
+        comments = self._REQUEST + "[2026-01-02 00:00 UTC] [agent/operator] [UNBLOCKED] decided\n"
+        index = self._build(tmp_path, comments)
+
+        assert len(self._sweep(tmp_path, index, command, capsys)[flipped_key]) == 1
+        assert self._sweep(tmp_path, index, command, capsys)[flipped_key] == []
+
+    def test_file_that_turns_unreadable_mid_sweep_is_skipped(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        command: str,
+        flipped_key: str,
+    ) -> None:
+        index = self._build(tmp_path, self._REQUEST)
+        wu_file = tmp_path / "backlog" / "E0-F1-S1-T2.md"
+        corrupt = b"\xff\xfe"
+        parse_index = BacklogParser.parse_index
+
+        def parse_then_corrupt(parser: BacklogParser) -> list[WorkUnit]:
+            units = parse_index(parser)
+            wu_file.write_bytes(corrupt)
+            return units
+
+        with patch.object(BacklogParser, "parse_index", parse_then_corrupt):
+            envelope = self._sweep(tmp_path, index, command, capsys)
+
+        assert envelope[flipped_key] == []
+        assert envelope["skipped"][0]["unit_id"] == "E0-F1-S1-T2"
+        assert "could not be verified" in envelope["skipped"][0]["reason"]
+        assert wu_file.read_bytes() == corrupt

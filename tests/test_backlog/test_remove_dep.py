@@ -462,15 +462,6 @@ class TestCmdRemoveDep:
 
 
 @pytest.mark.unit
-class TestOperatorInputTagHelper:
-    def test_unreadable_file_does_not_claim_the_unit_is_free(self, tmp_path: Path) -> None:
-        """Guessing "unblocked" would re-queue a unit nobody can read."""
-        from devbench import cli
-
-        assert cli._has_unresolved_operator_input_tag(tmp_path / "missing.md") is False
-
-
-@pytest.mark.unit
 class TestRemoveDepIsVariadic:
     def test_remove_dep_owns_its_own_flag_parsing(self) -> None:
         """Fixed-arity dispatch truncates trailing flags, so `--reason` would be eaten.

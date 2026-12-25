@@ -7,14 +7,45 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Automatic paths moved units waiting on a human back towards the queue,
+  and the operator-input guard failed open** (#382, follow-up to #364 and
+  #350). The two cascades that run on a `done` or `declined` transition, the
+  stop handler and the quota `restart_wu` strategy never checked for an
+  `[OPERATOR_INPUT_REQUIRED]` request. The dependency-table cascade also wrote
+  an `[UNBLOCKED]` row that then counted as the answer. An unreadable or
+  invalid UTF-8 work-unit file counted as having no request, and an
+  `[UNBLOCKED]` quoted in prose answered one. All of these paths now share one
+  guard, described in `docs/cli-reference.md`.
+
+  Behavior changes to note:
+  - Only an `[UNBLOCKED]` row written by `operator` answers a request. Run
+    `devbench log-comment operator <id> "[UNBLOCKED] <decision>"`, then
+    `devbench sync-blocked` or `devbench reconcile-cascade`. Rows from agents, from automation, or hand-written
+    without a timestamp and author no longer count.
+  - A unit released earlier by a cascade, `unhold` or `set-status` whose
+    request was never answered is held if it is `blocked` again when a sweep or
+    cascade looks at it. **After upgrading, check `in-queue` and `in-progress`
+    units for unanswered requests:** `next` and `claim` do not run the guard.
+  - Outside a `[BLOCKED]` row, the tag is not a request when backticks or
+    quotes surround bracketed tags and nothing else.
+  - A held unit is reported as needing the operator, not as clearing on its
+    own.
+  - `sync-blocked` and `reconcile-cascade` run the guard before the
+    proposal-marker check, so a unit held for both reports the operator-input
+    reason.
+  - A cascade that meets an unreadable work-unit file now logs it and carries
+    on instead of raising, and a decode error names the file.
+  - Continuation lines of a multi-line comment are indented, so they cannot
+    read as new rows or headings.
+
 - **`sync-blocked` re-queued units escalated with `[OPERATOR_INPUT_REQUIRED]`**
   (#364, sibling of #350). `sync-blocked` evaluated dependency satisfaction and
   open proposal markers only, so a unit handed to a human with an unanswered
   `[OPERATOR_INPUT_REQUIRED]` audit row was flipped back to `in-queue` on every
-  sweep. `cmd_sync_blocked` now reuses `_has_unresolved_operator_input_tag`
-  (the same helper `cmd_reconcile_cascade` uses) to skip such units until an
-  `[UNBLOCKED]` row answers the request, and reports skipped units with their
-  reason in the `skipped` list of its JSON envelope.
+  sweep. `sync-blocked` now uses the same guard as `reconcile-cascade` to skip
+  such units until the request is answered (what counts as an answer is in the
+  #382 entry above), and reports skipped units with their reason in the
+  `skipped` list of its JSON envelope.
 
 - **A pending drain was detected and audited by the orchestrate skill, then
   immediately undone by premature-turn-end recovery** (#348). When the

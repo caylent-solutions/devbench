@@ -627,13 +627,28 @@ uv run devbench sync-blocked
 Reconcile every task's status against current dependency satisfaction. Walks the parsed index and:
 
 - **in-queue to blocked** (forward direction): flips `in-queue` Tasks whose dependencies are NOT satisfied to `blocked` (with a `[BLOCKED] sync-blocked: dependency '<id>' not yet terminal` audit comment naming the first offending dep).
-- **blocked to in-queue** (reverse direction): flips `blocked` Tasks whose dependencies are now satisfied (every dep -- including epic / feature / story-level deps that recurse into descendants -- is `done` or `declined`) back to `in-queue` (with a `[UNBLOCKED] sync-blocked: dependencies now terminal` audit comment), **unless** the unit carries an open `[BLOCKED_PENDING_PROPOSAL]` marker or an unanswered `[OPERATOR_INPUT_REQUIRED]` audit row in `## Comments`. An `[UNBLOCKED]` row written after `[OPERATOR_INPUT_REQUIRED]` clears the guard and allows `sync-blocked` to re-queue the unit (`[CASCADE_RECONCILED]` does not clear it). Skipped units are reported with their reason in the `skipped` list of the JSON envelope.
+- **blocked to in-queue** (reverse direction): flips `blocked` Tasks whose dependencies are now satisfied (every dep -- including epic / feature / story-level deps that recurse into descendants -- is `done` or `declined`) back to `in-queue` (with a `[UNBLOCKED] sync-blocked: dependencies now terminal` audit comment), **unless** the unit carries an open `[BLOCKED_PENDING_PROPOSAL]` marker or an unanswered `[OPERATOR_INPUT_REQUIRED]` audit row in `## Comments`. Skipped units are reported with their reason in the `skipped` list of the JSON envelope. See [Operator-input guard](#operator-input-guard) for what counts as a request and as an answer.
 
 `sync-blocked` is **bidirectional**: it both blocks tasks whose deps are unmet and unblocks tasks whose deps are now satisfied. It operates on regular Dependencies-table rows only. The separate auto-unblock cascade for `[BLOCKED_PENDING_PROPOSAL]` markers fires automatically from `mark_done` via `_auto_requeue_marker_dependents` in `BacklogManager` -- that cascade triggers whenever the newly-done task is referenced either as a declared dependency OR as a `[BLOCKED_PENDING_PROPOSAL]` marker ID in the Comments section (issue #200 / AC-200-2).
 
 Tasks whose status is anything other than `in-queue` or `blocked` (e.g. `in-progress`, `in-review`, `done`, `declined`, `hold`, `proposed`) are untouched by `sync-blocked`. Output is a JSON envelope of the form `{"flipped_to_blocked": [...], "flipped_to_in_queue": [...], "skipped": [{"unit_id": "...", "reason": "..."}]}` for scripting.
 
 Useful as a pre-flight sweep before `devbench next` (after manual edits to the backlog) and for triage when a backlog has drifted out of sync. Combine with `validate-backlog` for a complete consistency check.
+
+#### Operator-input guard
+
+A unit waiting on a human is not moved back towards the queue automatically. One guard covers `sync-blocked`, `reconcile-cascade`, the two cascades that run when a dependency reaches `done` or `declined`, and the release of an in-flight unit when a run stops or restarts it (which leaves such a unit `blocked`).
+
+The guard reads the unit's comment rows: the `## Comments` section, plus any timestamped row further down the file. A row opens with `[<timestamp> <zone>] [<author>]`, followed by its event tags.
+
+- **Request:** `[OPERATOR_INPUT_REQUIRED]` anywhere in a line. Outside a `[BLOCKED]` row, the tag is ignored when backticks or quotes surround bracketed tags and nothing else.
+- **Answer:** `[UNBLOCKED]` among the event tags of a later row written by `operator`. Rows written by agents or by devbench's automation do not count, and neither does `[CASCADE_RECONCILED]`.
+- **To answer:** run `devbench log-comment operator <id> "[UNBLOCKED] <decision>"`, then `devbench sync-blocked` or `devbench reconcile-cascade`. A dependency that has already finished will not finish again, so no cascade will re-queue the unit.
+- **While held:** `status --detail` shows the unit as needing the operator, with the note `awaiting operator input`.
+- **Operator override:** `set-status` and `unhold` are not guarded. They move the unit, but leave the request unanswered, so a later automatic re-queue still holds it.
+- **Only moves out of `blocked` and releases are guarded.** `next` and `claim` will take an `in-queue` or `in-progress` unit that carries an unanswered request, so check for those after upgrading or overriding.
+- **Not authentication:** `operator` is a name, and anything that can run `log-comment` can use it.
+- **Unreadable file:** the unit stays where it is. The sweeps report that its operator-input state could not be verified, and the cascades log a warning naming the file. A file that is already unreadable when a command parses the backlog aborts that command, with an error naming the file, before anything is re-queued.
 
 ### `reconcile-cascade`
 
@@ -652,6 +667,8 @@ Output is a JSON envelope of the form `{"flipped": [...], "skipped": [...], "rol
 ```
 reconcile-cascade: <n> flipped, <m> skipped, <k> parent(s) rolled up
 ```
+
+Units with an unanswered operator-input request stay `blocked` and are listed in `skipped`; see the [operator-input guard](#operator-input-guard).
 
 Useful for triage when a backlog has drifted out of sync (a promoted proposal's auto-requeue trigger never fired, a process crashed mid-write) or after upgrading past the #332 fix, when existing backlogs may already be stranded and need the repair pass once. `devbench next`'s "no actionable units" message names both `validate-backlog` and `reconcile-cascade` as the next diagnostic steps.
 

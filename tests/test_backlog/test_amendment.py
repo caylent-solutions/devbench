@@ -900,6 +900,329 @@ class TestAmenderRejectionPersistsFeedbackJson:
         assert legacy_file in paths
 
 
+class TestCategoriseRejectionReason:
+    """Issue #362: ``_categorise_rejection_reason`` must classify by explicit
+    category marker rather than bare substring scanning in fixed order."""
+
+    def test_approach_auth_mentioning_scope_routes_to_approach_auth(self) -> None:
+        from devbench.backlog.amendment import _categorise_rejection_reason
+
+        assert (
+            _categorise_rejection_reason(
+                "APPROACH_AUTH: SCOPE, PRE_CONFLICT and STANDARDS all passed, "
+                "but acceptance criteria and Manifest must change together"
+            )
+            == "APPROACH_AUTH"
+        )
+        assert (
+            _categorise_rejection_reason(
+                "SCOPE, PRE_CONFLICT and STANDARDS all passed. "
+                "APPROACH_AUTH: acceptance criteria and Manifest must change together"
+            )
+            == "APPROACH_AUTH"
+        )
+        assert (
+            _categorise_rejection_reason(
+                "[APPROACH_AUTH] scope is fine, but task Approach forbids production-code edits"
+            )
+            == "APPROACH_AUTH"
+        )
+
+    def test_genuine_scope_reasons_route_to_scope(self) -> None:
+        from devbench.backlog.amendment import _categorise_rejection_reason
+
+        assert _categorise_rejection_reason("SCOPE: amendment is out of scope for this task") == "SCOPE"
+        assert _categorise_rejection_reason("SCOPE - touches unrelated module") == "SCOPE"
+        assert _categorise_rejection_reason("[SCOPE] unrelated file") == "SCOPE"
+        assert _categorise_rejection_reason("SCOPE") == "SCOPE"
+        assert _categorise_rejection_reason("SCOPE one") == "SCOPE"
+        assert (
+            _categorise_rejection_reason("SCOPE: APPROACH_AUTH passed, but the file is outside the linked AC")
+            == "SCOPE"
+        )
+
+    @pytest.mark.parametrize(
+        ("reason", "expected"),
+        [
+            (
+                "JUSTIFICATION_COHERENCE: SCOPE passed, but justification does not match diff",
+                "JUSTIFICATION_COHERENCE",
+            ),
+            (
+                "PRE_FILTER: duplicate row already in scope",
+                "PRE_FILTER",
+            ),
+            (
+                "approach_auth: scope was fine",
+                "APPROACH_AUTH",
+            ),
+            (
+                "Rejected (JUSTIFICATION_COHERENCE): scope is fine",
+                "JUSTIFICATION_COHERENCE",
+            ),
+        ],
+    )
+    def test_all_canonical_categories_route_accurately(self, reason: str, expected: str) -> None:
+        from devbench.backlog.amendment import _categorise_rejection_reason
+
+        assert _categorise_rejection_reason(reason) == expected
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "Scope of this change is fine, rejected for unrelated reasons",
+            "the amendment looks fine but we cannot accept it right now",
+            "rejected because the scope was already covered elsewhere",
+            "",
+        ],
+    )
+    def test_free_text_mentioning_category_words_falls_back_to_other(self, reason: str) -> None:
+        from devbench.backlog.amendment import _categorise_rejection_reason
+
+        assert _categorise_rejection_reason(reason) == "OTHER"
+
+    @pytest.mark.parametrize(
+        ("reason", "expected"),
+        [
+            (
+                "Note: scope: fine. APPROACH_AUTH: forbids",
+                "APPROACH_AUTH",
+            ),
+            (
+                "the change widens scope: touches unrelated module; APPROACH_AUTH: forbids",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: PASS, APPROACH_AUTH: FAIL -- acceptance criteria and Manifest must change together",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: PASS, APPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "Scope - fine but APPROACH_AUTH fails",
+                "APPROACH_AUTH",
+            ),
+            (
+                "Rejected for an APPROACH_AUTH violation: task Approach forbids production edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "Rejected on APPROACH_AUTH grounds: task Approach forbids production edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "Criterion 1 (APPROACH_AUTH) failed; scope ok",
+                "APPROACH_AUTH",
+            ),
+            (
+                "Out of SCOPE for this task",
+                "SCOPE",
+            ),
+            (
+                "SCOPE ok; rejected for unrelated reasons",
+                "OTHER",
+            ),
+            (
+                "APPROACH_AUTH: passes tests but Approach forbids prod edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "APPROACH_AUTH: OK to edit tests only; this edits prod code",
+                "APPROACH_AUTH",
+            ),
+            (
+                "APPROACH_AUTH: fine-grained edits forbidden by Approach",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: Fine to touch tests, but this touches unrelated src",
+                "SCOPE",
+            ),
+            (
+                "No SCOPE violation; APPROACH_AUTH: forbids production edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "No SCOPE violation; rejected for unrelated reasons",
+                "OTHER",
+            ),
+            (
+                "SCOPE=PASS APPROACH_AUTH=FAIL",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE (pass), APPROACH_AUTH (fail)",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: satisfied. APPROACH_AUTH: forbids",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: N/A. APPROACH_AUTH: forbids",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: no violation. APPROACH_AUTH: forbids",
+                "APPROACH_AUTH",
+            ),
+            (
+                "Note on scope: fine. APPROACH_AUTH: forbids prod edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: okay. APPROACH_AUTH: forbids",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: no violations. APPROACH_AUTH: forbids",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: not a failure. APPROACH_AUTH: forbids",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: PASS\nAPPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: PASS\r\nAPPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "No SCOPE violations; rejected on APPROACH_AUTH grounds",
+                "APPROACH_AUTH",
+            ),
+            (
+                "APPROACH_AUTH: no [SCOPE] violation; task Approach forbids production edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "no (SCOPE) violation; rejected on APPROACH_AUTH grounds",
+                "APPROACH_AUTH",
+            ),
+            (
+                "no (SCOPE) violation",
+                "OTHER",
+            ),
+            (
+                "SCOPE: PASS (within linked AC); APPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: PASS \u2014 APPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: PASS - see notes; APPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "No SCOPE: violation; rejected on APPROACH_AUTH grounds",
+                "APPROACH_AUTH",
+            ),
+            (
+                "no (SCOPE): violation",
+                "OTHER",
+            ),
+            (
+                "no [SCOPE]: violation",
+                "OTHER",
+            ),
+            (
+                "SCOPE:\nPASS; APPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE:\r\nPASS; APPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: [PASS]; APPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE [PASS], APPROACH_AUTH [FAIL]",
+                "APPROACH_AUTH",
+            ),
+            (
+                "No SCOPE failures; rejected on APPROACH_AUTH grounds",
+                "APPROACH_AUTH",
+            ),
+            (
+                "Multiple APPROACH_AUTH failures; scope is fine",
+                "APPROACH_AUTH",
+            ),
+            (
+                "SCOPE: PASS | APPROACH_AUTH: forbids production-code edits",
+                "APPROACH_AUTH",
+            ),
+        ],
+    )
+    def test_review_edge_cases_and_failing_criterion_precedence(self, reason: str, expected: str) -> None:
+        from devbench.backlog.amendment import _categorise_rejection_reason
+
+        assert _categorise_rejection_reason(reason) == expected
+
+    @pytest.mark.parametrize(
+        ("reason", "expected"),
+        [
+            ("SCOPE: touches unrelated module", "SCOPE"),
+            ("APPROACH_AUTH: forbids prod edits", "APPROACH_AUTH"),
+            ("JUSTIFICATION_COHERENCE: diff does not match linked AC", "JUSTIFICATION_COHERENCE"),
+            ("PRE_FILTER: duplicate manifest row", "PRE_FILTER"),
+        ],
+    )
+    def test_compliant_leading_token_prefix_routes_directly(self, reason: str, expected: str) -> None:
+        from devbench.backlog.amendment import _categorise_rejection_reason
+
+        assert _categorise_rejection_reason(reason) == expected
+
+    def test_long_negated_input_completes_linearly(self) -> None:
+        import time
+
+        from devbench.backlog.amendment import _categorise_rejection_reason
+
+        reason = "no SCOPE fails " * 16_000 + "APPROACH_AUTH: forbids prod edits"
+        start = time.monotonic()
+        result = _categorise_rejection_reason(reason)
+        elapsed = time.monotonic() - start
+        assert result == "APPROACH_AUTH"
+        assert elapsed < 2.0
+
+    def test_long_whitespace_run_does_not_backtrack_quadratically(self) -> None:
+        import time
+
+        from devbench.backlog.amendment import _categorise_rejection_reason
+
+        reason = "SCOPE" + (" " * 50_000) + "x"
+        start = time.monotonic()
+        result = _categorise_rejection_reason(reason)
+        elapsed = time.monotonic() - start
+        assert result == "SCOPE"
+        assert elapsed < 1.0
+
+    def test_reject_amendment_persists_approach_auth_when_reason_clears_scope(self, tmp_workspace: Path) -> None:
+        from devbench.backlog.amendment import REVIEW_FAILURES_DIR_NAME
+
+        task_id = "EX-F1-S1-T1"
+        write_request(tmp_workspace, _sample_request(task_id))
+        reject_amendment(
+            tmp_workspace,
+            tmp_workspace / "BACKLOG.md",
+            task_id,
+            "APPROACH_AUTH: SCOPE, PRE_CONFLICT and STANDARDS all passed, "
+            "but acceptance criteria and Manifest must change together",
+        )
+        archive_dir = tmp_workspace / REVIEW_FAILURES_DIR_NAME
+        payload = json.loads(next(archive_dir.glob(f"{task_id}-manifest_amender-*.json")).read_text())
+        assert payload["reason_category"] == "APPROACH_AUTH"
+        assert payload["categories"][0]["code"] == "APPROACH_AUTH"
+
+
 # ---------------------------------------------------------------------------
 # Per-backlog allowed_reasons enforcement
 # ---------------------------------------------------------------------------

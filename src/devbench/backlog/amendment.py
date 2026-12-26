@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from dataclasses import field as dataclass_field
@@ -594,19 +595,121 @@ def read_review_failure_files(workspace_root: Path, task_id: str) -> list[Path]:
     return paths
 
 
+_CATEGORY_TOKENS = "SCOPE|APPROACH_AUTH|JUSTIFICATION_COHERENCE|PRE_FILTER"
+
+# Status words immediately following a canonical token (optionally after a
+# closing bracket/paren and/or delimiter such as ":", "=", "-", "(", or "[").
+# Anchored via ``.match(text, pos)`` (no leading ``^``) to avoid slicing the
+# remainder of the string on every candidate match. Possessive quantifiers
+# (``*+`` / ``++``, Python 3.11+) ensure each whitespace run is consumed once
+# with zero backtracking.
+_STATUS_SEP = r"[\]\)]?(?:[ \t]*+(?:[:=\-\u2013\u2014]\s*+[\(\[]?+|[(\[][ \t]*+)|[ \t]++)?"
+_PASS_STATUS_RE = re.compile(
+    rf"{_STATUS_SEP}(?:pass(?:ed|es)?|okay|ok|fine|satisfied|met|n/a|no\s++violations?|not\s++a\s++failure)"
+    r"(?=[ \t]*+(?:[,;.)\]\(|]|\r?\n|$)|[ \t]++(?:(?:and|but)\b|[\-\u2013\u2014]++(?:\s|$)))",
+    re.IGNORECASE,
+)
+_FAIL_STATUS_RE = re.compile(
+    rf"{_STATUS_SEP}(?:fail(?:ed|s|ures?)?|violations?)\b",
+    re.IGNORECASE,
+)
+_NEGATION_PREFIX_RE = re.compile(
+    r"\b(?:no|not|without)(?:\s+(?:a|an))?\s+[\[\(]?$",
+    re.IGNORECASE,
+)
+_NEGATION_WINDOW = 32
+
+# Whole-word uppercase canonical category token (case-sensitive).
+_WORD_CATEGORY_RE = re.compile(rf"\b(?P<token>{_CATEGORY_TOKENS})\b")
+
+# Leading canonical category marker: e.g. "APPROACH_AUTH: ...",
+# "[APPROACH_AUTH] ...", "SCOPE - ...", or a bare token "SCOPE".
+_LEADING_CATEGORY_RE = re.compile(
+    rf"^\s*(?:\[(?P<bracketed>{_CATEGORY_TOKENS})\]|"
+    rf"(?P<prefixed>{_CATEGORY_TOKENS})(?:\s*[:\-\u2013\u2014]|$))",
+    re.IGNORECASE,
+)
+
+# Inline delimited uppercase category marker: e.g. "SCOPE passed; APPROACH_AUTH: ..."
+# or "Rejected (APPROACH_AUTH): ...". Case-sensitive so lowercase prose such as
+# "Note: scope: fine. APPROACH_AUTH: forbids" does not falsely match SCOPE.
+_DELIMITED_CATEGORY_RE = re.compile(
+    rf"(?:^|[\s(\[])(?P<token>{_CATEGORY_TOKENS})[\]\)]?\s*:",
+)
+
+# Leading standalone uppercase token followed by whitespace (e.g. "SCOPE one").
+# Case-sensitive so ordinary prose like "Scope of this change is fine" does
+# not falsely trigger SCOPE.
+_LEADING_UPPER_TOKEN_RE = re.compile(
+    rf"^\s*(?P<token>{_CATEGORY_TOKENS})(?=\s)",
+)
+
+
+def _is_negated_failure(text: str, token_start: int, token_end: int) -> bool:
+    """Return True when ``text[token_start:token_end]`` is a negated failure."""
+    return bool(
+        _FAIL_STATUS_RE.match(text, token_end)
+        and _NEGATION_PREFIX_RE.search(text[max(0, token_start - _NEGATION_WINDOW) : token_start])
+    )
+
+
 def _categorise_rejection_reason(rejection_reason: str) -> str:
     """Classify a rejection reason string into one of ``AMENDER_REJECTION_CATEGORIES``.
 
-    Heuristic substring matching: the manifest-amender prompt instructs
-    the LLM judge to surface canonical category tokens (``SCOPE`` /
-    ``APPROACH_AUTH`` / ``JUSTIFICATION_COHERENCE`` / ``PRE_FILTER``)
-    inline in the rejection reason. Unmatched reasons fall back to
-    ``OTHER`` so consumers always see a known token.
+    Classifies by the failing canonical category token (``SCOPE`` /
+    ``APPROACH_AUTH`` / ``JUSTIFICATION_COHERENCE`` / ``PRE_FILTER``) rather
+    than by bare substring scanning in fixed category order:
+
+    1. Prefer an uppercase canonical token explicitly followed by a failure
+       status (``FAIL`` / ``fails`` / ``failed`` / ``failure`` / ``failures`` /
+       ``violation`` / ``violations``), skipping negated occurrences preceded
+       by ``no`` / ``not`` / ``without``.
+    2. Leading canonical category marker (``TOKEN:``, ``TOKEN -``, ``[TOKEN]``,
+       or bare ``TOKEN``), skipping tokens followed by a pass status
+       (``PASS`` / ``ok`` / ``okay`` / ``fine`` / ``satisfied`` / ``met`` /
+       ``n/a`` / ``no violation`` / ``no violations`` / ``not a failure``).
+    3. Inline colon-delimited uppercase canonical token (``TOKEN:`` / ``(TOKEN):``),
+       skipping cleared tokens and negated failures.
+    4. Leading standalone uppercase canonical token followed by whitespace,
+       skipping cleared tokens.
+    5. Last-resort case-sensitive whole-word uppercase token match, skipping
+       cleared tokens and negated failures.
+    6. Fallback to ``OTHER`` when no failing canonical token is present.
     """
-    haystack = rejection_reason.upper()
-    for category in ("SCOPE", "APPROACH_AUTH", "JUSTIFICATION_COHERENCE", "PRE_FILTER"):
-        if category in haystack:
-            return category
+    for match in _WORD_CATEGORY_RE.finditer(rejection_reason):
+        if _FAIL_STATUS_RE.match(rejection_reason, match.end()) and not _NEGATION_PREFIX_RE.search(
+            rejection_reason[max(0, match.start() - _NEGATION_WINDOW) : match.start()]
+        ):
+            return match.group("token")
+
+    leading = _LEADING_CATEGORY_RE.match(rejection_reason)
+    if leading:
+        bracketed = leading.group("bracketed")
+        token = bracketed or leading.group("prefixed")
+        token_end = leading.end("bracketed") if bracketed else leading.end("prefixed")
+        if not _PASS_STATUS_RE.match(rejection_reason, token_end):
+            return token.upper()
+
+    for match in _DELIMITED_CATEGORY_RE.finditer(rejection_reason):
+        token_start = match.start("token")
+        token_end = match.end("token")
+        if _PASS_STATUS_RE.match(rejection_reason, token_end):
+            continue
+        if _is_negated_failure(rejection_reason, token_start, token_end):
+            continue
+        return match.group("token")
+
+    leading_upper = _LEADING_UPPER_TOKEN_RE.match(rejection_reason)
+    if leading_upper and not _PASS_STATUS_RE.match(rejection_reason, leading_upper.end("token")):
+        return leading_upper.group("token")
+
+    for match in _WORD_CATEGORY_RE.finditer(rejection_reason):
+        if _PASS_STATUS_RE.match(rejection_reason, match.end()):
+            continue
+        if _is_negated_failure(rejection_reason, match.start(), match.end()):
+            continue
+        return match.group("token")
+
     return "OTHER"
 
 

@@ -7,6 +7,26 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`_categorise_rejection_reason` misrouted `APPROACH_AUTH` rejections to
+  `SCOPE` whenever the reason text mentioned the word "scope"** (#362). The
+  classifier scanned the uppercased reason string for canonical tokens in a
+  fixed order starting with `SCOPE` using bare substring checks, so an
+  `APPROACH_AUTH` rejection noting that `SCOPE`, `PRE_CONFLICT`, and
+  `STANDARDS` all passed was recorded under `SCOPE` and sent the executor to
+  narrow its Manifest instead of addressing the Approach/AC contract mismatch.
+  `_categorise_rejection_reason` now classifies by the failing canonical token:
+  first preferring an uppercase token followed by `FAIL` / `fails` / `failed` /
+  `failure` / `failures` / `violation` / `violations` (skipping negated
+  failures preceded by `no` / `not` / `without`); next checking leading
+  markers, case-sensitive inline `TOKEN:` markers (also skipping negated
+  failures), and leading uppercase tokens while skipping any token followed by
+  a pass status (`PASS` / `ok` / `okay` / `fine` / `satisfied` / `met` / `n/a`
+  / `no violation` / `no violations` / `not a failure`); and finally running a
+  last-resort whole-word uppercase token scan that skips both pass-status
+  tokens and negated failures before falling back to `OTHER`. The
+  `manifest-amender` prompt and `docs/manifest-amendments.md` are updated to
+  match.
+
 - **`sync-blocked` re-queued units escalated with `[OPERATOR_INPUT_REQUIRED]`**
   (#364, sibling of #350). `sync-blocked` evaluated dependency satisfaction and
   open proposal markers only, so a unit handed to a human with an unanswered

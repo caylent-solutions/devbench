@@ -36,6 +36,10 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `[UNBLOCKED]` row answers the request, and reports skipped units with their
   reason in the `skipped` list of its JSON envelope.
 
+- **`validate-backlog` rejected build tooling in `chore` tasks** (#365).
+  A Changes Manifest can now include `Dockerfile`, `Dockerfile.*`, `Makefile`,
+  `.dockerignore`, and `.sh` scripts unless classified as production source.
+
 - **A pending drain was detected and audited by the orchestrate skill, then
   immediately undone by premature-turn-end recovery** (#348). When the
   orchestrate skill exited cleanly at step 9a after seeing a pending drain, the

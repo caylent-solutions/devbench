@@ -106,7 +106,7 @@ Note: use the output of `devbench get-diff` (the scope contract source) as the p
 | `test-only` | only test rows |
 | `refactor` | no per-row Manifest invariant -- its requirement is green-green (tests pass before AND after the change), which is a TDD Cycle Log concern, not a static Manifest shape (see E4-F4-S1-T2) |
 | `docs` | only documentation / markdown rows |
-| `chore` | only dependency, config, and lockfile rows |
+| `chore` | only dependency, config, lockfile, build tooling (`Dockerfile`, `Dockerfile.*`, `Makefile`, `.dockerignore`), shell script (`.sh`), or Markdown rows. Exclude production source from build tooling and scripts. |
 
 Use the existing production-vs-test classification (`BacklogManager._is_production_source` / `_is_test_source_path`) to decide whether a Changes Manifest row is production source or test, and the narrower `_is_documentation_path` / `_is_chore_path` classifiers for the `docs` and `chore` rows -- do not invent a second classifier. On a contradiction, REVIEW_FAIL naming the declared type and the offending row(s).
 

@@ -240,7 +240,7 @@ as `VALID_TASK_TYPES`; no call site hard-codes the type strings):
 | `test-only` | No | Every row must be a test path. |
 | `refactor` | No | No per-row invariant -- its requirement is green-green (tests pass before AND after the change), which is a TDD-cycle-log concern, not a static Manifest shape. |
 | `docs` | No | Every row must be a documentation/markdown (`.md`) path OR a documentation-pinning test path. |
-| `chore` | No | Every row must be a dependency/config/lockfile path OR a documentation/markdown path. |
+| `chore` | No | Every row must be a dependency, configuration file, lockfile, build tool, shell script, or Markdown document. |
 
 If the `## Task Type:` section is omitted entirely, the Task defaults
 to `behavior-fix` -- the strictest type -- and the `behavior-fix`
@@ -340,13 +340,14 @@ classifiers, not a fourth classifier: `docs` accepts a row when either
 `_is_documentation_path` (`.md`) or `_is_test_source_path` accepts it
 (a documentation-pinning test row, e.g. `tests/test_docs/test_guide_pin.py`,
 legitimately belongs to a `docs` task), and `chore` accepts a row when
-either `_is_chore_path` (lockfile / config extensions) or
-`_is_documentation_path` accepts it (e.g. `CHANGELOG.md` legitimately
-belongs to a `chore` task). `_is_documentation_path` and `_is_chore_path`
-remain the sole classifiers for their respective extension shapes; no
-fourth classifier is added, so every OR-list entry above is traceable
-to one of the same three classifiers, keeping a single source of
-truth for path classification.
+either `_is_chore_path` or `_is_documentation_path` accepts it.
+
+In addition to dependency, configuration, and lockfile extensions,
+`_is_chore_path` recognizes `Dockerfile`, `Dockerfile.*`, `Makefile`,
+`.dockerignore`, and `.sh` scripts in any directory. These build tooling
+rules exclude paths classified as production source. For example, a
+`chore` task can add `.devcontainer/Dockerfile` and update
+`.devcontainer/devcontainer.json` together.
 
 ### Dependency satisfaction (E215)
 

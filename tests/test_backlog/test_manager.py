@@ -4353,11 +4353,8 @@ class TestIsDocumentationPath:
 class TestIsChorePath:
     """Direct boundary tests for the ``chore`` task-type predicate (FR-4.1).
 
-    Mirrors ``TestIsTestSourcePath``: ``_is_chore_path`` unions the
-    non-Markdown ``_NON_PY_EXTS_TO_TIER`` tiers with the chore-only
-    lockfile/legacy-config extensions in ``_CHORE_EXTRA_EXTS``. These
-    cases pin the exact boundary, including the deliberate Markdown
-    exclusion (Markdown belongs to the ``docs`` type, not ``chore``).
+    Covers configuration, lockfiles and build tooling. The chore invariant
+    accepts Markdown separately via ``_is_documentation_path``.
     """
 
     @pytest.mark.parametrize(
@@ -4372,6 +4369,20 @@ class TestIsChorePath:
             ("config.yml", True),
             ("package.json", True),
             ("infra/main.tf", True),
+            ("Dockerfile", True),
+            (".devcontainer/Dockerfile", True),
+            ("build/Dockerfile.ci", True),
+            ("Makefile", True),
+            ("tools/makefile", True),
+            ("build/.dockerignore", True),
+            (".devcontainer/features/demo/install.sh", True),
+            ("bin/unknown", False),
+            ("otherDockerfile", False),
+            ("Dockerfile.", False),
+            ("Dockerfile.ci/unknown", False),
+            ("Makefile.bak", False),
+            ("install.sh.bak", False),
+            ("src/Dockerfile.py", False),
             ("docs/guide.md", False),
             ("README.md", False),
             ("src/foo.py", False),
@@ -4379,6 +4390,16 @@ class TestIsChorePath:
     )
     def test_chore_path_boundary(self, path: str, expected: bool) -> None:
         assert BacklogManager._is_chore_path(path) is expected
+
+    @pytest.mark.parametrize("filename", ["install.sh", "Dockerfile.yaml", "Dockerfile.lock"])
+    def test_build_tool_declared_as_production_source_is_not_a_chore(
+        self, monkeypatch: pytest.MonkeyPatch, filename: str
+    ) -> None:
+        monkeypatch.setattr(
+            BacklogManager, "_configured_production_source_extensions", staticmethod(lambda: (".sh", ".yaml", ".lock"))
+        )
+        assert not BacklogManager._is_chore_path(f"src/{filename}")
+        assert BacklogManager._is_chore_path(f"tools/{filename}")
 
 
 class TestExtractTaskType:
@@ -4848,6 +4869,9 @@ class TestValidateTaskTypeTaxonomy:
             ("docs", "| `src/foo.py` | new |\n", True),
             ("chore", "| `pyproject.toml` | modify |\n", False),
             ("chore", "| `CHANGELOG.md` | modify |\n", False),
+            ("chore", "| `.devcontainer/Dockerfile` | add |\n| `.devcontainer/devcontainer.json` | modify |\n", False),
+            ("feature", "| `.devcontainer/Dockerfile` | add |\n", True),
+            ("chore", "| `Makefile` | modify |\n| `src/foo.py` | new |\n", True),
             ("chore", "| `src/foo.py` | new |\n", True),
         ],
     )

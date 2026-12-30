@@ -24,7 +24,7 @@ dependencies = [
 # archive ended sessions for long-term retention install the [archive]
 # extra.
 [project.optional-dependencies]
-archive = ["pyarrow>=15.0.0"]
+archive = ["pyarrow>=26.0.1"]
 
 [project.scripts]
 devbench = "devbench.cli:main"
@@ -47,7 +47,7 @@ dev = [
     # carry pyarrow; only `pip install devbench[archive]` does. The
     # dev-group install pulls it in so the test suite can pin the
     # parity contract without operators paying the install cost.
-    "pyarrow>=15.0.0",
+    "pyarrow>=26.0.1",
 ]
 
 [tool.ruff]
